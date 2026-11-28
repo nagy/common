@@ -33,10 +33,26 @@ let
 in
 {
   options.perSystem = flake-parts-lib.mkPerSystemOption (
-    { lib, ... }:
+    { lib, pkgs, ... }:
     {
       options.nagy.emacs = {
         enable = lib.mkEnableOption "the house Emacs Lisp package build (melpaBuild)";
+
+        emacs = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.emacs;
+          defaultText = lib.literalExpression "pkgs.emacs";
+          example = lib.literalExpression "pkgs.emacs-nox";
+          description = ''
+            Emacs that builds the package, runs its tests and the lint gate, and
+            fills the dev shell. A plain Emacs derivation only: an
+            `emacsWithPackages` result carries no setup hook, so the build would
+            lose the load path of every dependency, and no
+            `withNativeCompilation`, so the native compile would silently stop.
+            Extra Elisp packages belong in `packageRequires' and
+            `buildRequires'; the part wraps them itself.
+          '';
+        };
 
         src = lib.mkOption {
           type = lib.types.path;
@@ -478,6 +494,25 @@ in
 
       lintFiles = "*.el" + lib.optionalString testsEnabled " test/*.el";
 
+      # One wrapper carries the `buildRequires' packages into every Emacs that
+      # runs the package rather than builds it: a plain Emacs cannot see them,
+      # because a package installed by `elpa' sits in `elpa/<pkg>-<version>', and
+      # a tree-sitter grammar is only found through `treesit-extra-load-path',
+      # which the wrapper's `site-start.el' fills from the packages' `lib'
+      # directories. The compile keeps `melpaBuild''s own Emacs: a wrapper
+      # carries no setup hook, so passing one there would drop `EMACSLOADPATH'
+      # altogether, and it carries no `withNativeCompilation', so the native
+      # compile would silently stop.
+      wrapEmacs =
+        emacsPackages: emacsPackages.emacsWithPackages (p: cfg.buildRequires ++ [ p.package-lint ]);
+
+      # The lint gate and the devShell are separate derivations built from the
+      # option tree, so they take the option's Emacs. The ERT run is part of the
+      # package and takes the wrapper of the package set it is built with --
+      # `ertPhase' below -- so an override of the build Emacs tests the bytecode
+      # it produced instead of another Emacs's.
+      runEmacs = wrapEmacs pkgs.emacsPackages;
+
       # Program pinning, declared in the Elisp next to the defcustom it affects:
       #
       #   ;; NIX-EMACS-PROGRAM: my-package-curl-program curl
@@ -639,7 +674,10 @@ in
 
       # Byte-compilation warnings fail the build: the cheapest lint the package
       # will ever get. Silence only noisy third-party warnings, never your own.
-      checkPhase = ''
+      #
+      # Takes the wrapper explicitly: the package build supplies its own, so that
+      # an override moves the suite with the bytecode.
+      ertPhase = emacs: ''
         runHook preCheck
 
         # melpaBuild stages only the files matched by `files' (root *.el by
@@ -665,7 +703,7 @@ in
         # directories into package dirs, the same call `elpa2nix' makes for the
         # compile; without it a test that loads the package under test, or a
         # `buildRequires' layer, fails on `Cannot open load file'.
-        emacs -batch -L . -L test \
+        ${emacs}/bin/emacs -batch -L . -L test \
           --eval '(package-initialize)' \
           $test_args \
           -f ert-run-tests-batch-and-exit
@@ -689,9 +727,10 @@ in
       # computed from `cfg.src' above, at evaluation time, where an override
       # applied afterwards cannot reach it. `src' stays out for that reason: an
       # overridden source would ship the fork's code while the ERT phase still
-      # ran the configured source's tests. `checks.lint' and the devShell stay on
-      # the consumer's `pkgs.emacs' for the same reason, because they are built
-      # from the option tree rather than from this value.
+      # ran the configured source's tests. The ERT phase wraps this same package
+      # set, so the suite follows the override; `checks.lint' and the devShell
+      # stay on the consumer's `pkgs.emacs', because they are separate
+      # derivations built from the option tree.
       package = lib.makeOverridable (
         {
           emacs ? pkgs.emacs,
@@ -727,7 +766,7 @@ in
           // lib.optionalAttrs (postPatch != "") { inherit postPatch; }
           // lib.optionalAttrs testsEnabled {
             doCheck = true;
-            inherit checkPhase;
+            checkPhase = ertPhase (wrapEmacs emacsPackages);
           }
         )
       ) { };
@@ -738,7 +777,7 @@ in
         pkgs.runCommand "${cfg.name}-lint"
           {
             nativeBuildInputs = [
-              (pkgs.emacsPackages.emacsWithPackages (p: [ p.package-lint ]))
+              runEmacs
               # Gives Emacs a private writable HOME (it writes ~/.emacs.d and tramp
               # caches), so checks cannot leak state into each other.
               pkgs.writableTmpDirAsHomeHook
@@ -749,10 +788,10 @@ in
             # of the lint surface.
             cp -r ${cleanSrc}/. .
 
-            emacs ${lib.escapeShellArgs packageLintArgs} ${lintFiles}
+            ${runEmacs}/bin/emacs ${lib.escapeShellArgs packageLintArgs} ${lintFiles}
 
             # checkdoc exits 0 even when it finds problems, so gate on output.
-            lint_log=$(emacs --batch -l checkdoc \
+            lint_log=$(${runEmacs}/bin/emacs --batch -l checkdoc \
               ${lib.escapeShellArgs (elisp "(setq checkdoc-arguments-in-order-flag t)")} \
               ${lib.escapeShellArgs (elisp "(mapc (lambda (f) (checkdoc-file f)) command-line-args-left)")} \
               ${lintFiles} 2>&1)
@@ -762,6 +801,11 @@ in
 
       devShell = pkgs.mkShell {
         packages = [
+          runEmacs
+          # The wrapper is a `runCommand' and carries no setup hook, so the plain
+          # Emacs stays for its own: it is what exports the `EMACSLOADPATH' that
+          # `extraPackages' and the dependencies below need, and the wrapper
+          # inherits and extends it.
           pkgs.emacs
         ]
         ++ cfg.devShell.extraPackages
@@ -775,6 +819,13 @@ in
         # annotation.
         ++ annotatedPrograms
         ++ lib.optional hasTreefmt config.treefmt.build.wrapper;
+
+        # The plain Emacs wins the `emacs' name on `PATH' whatever the order
+        # above, and only the wrapper carries the dependencies and fills
+        # `treesit-extra-load-path', so the hook puts the wrapper in front.
+        shellHook = ''
+          export PATH="${runEmacs}/bin:$PATH"
+        '';
       };
     in
     lib.mkIf cfg.enable {

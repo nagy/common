@@ -127,6 +127,12 @@
               same.drvPath == plain.drvPath
             ) "an empty override rebuilt the package, so the default arguments are not the ones used";
             assert lib.assertMsg (nox.drvPath != plain.drvPath) "overriding emacs did not reach melpaBuild";
+            # The ERT phase is inside the package, so the runner it names has to
+            # come from the overridden package set too. Everything else in the
+            # phase is identical between the two, so a changed text is the whole
+            # signal, without leaning on a wrapper's name.
+            assert lib.assertMsg (nox.checkPhase != plain.checkPhase)
+              "the ERT runner ignored the overridden emacs, so the suite would test bytecode another Emacs produced";
             assert lib.assertMsg (
               nox.pname == plain.pname && nox.version == plain.version
             ) "the override changed more than the build Emacs";
@@ -225,7 +231,10 @@
             # declare: the fixture keeps dash off `packageRequires' so that a
             # leak into the user's environment shows up in
             # `checks.emacs-build-requires'.
-            buildRequires = [ pkgs.emacsPackages.dash ];
+            buildRequires = [
+              pkgs.emacsPackages.dash
+              (pkgs.emacsPackages.treesit-grammars.with-grammars (g: [ g.tree-sitter-json ]))
+            ];
             # No `meta' on purpose: description, homepage, license,
             # maintainers and version all come from the fixture's header.
           };

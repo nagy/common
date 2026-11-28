@@ -190,10 +190,26 @@ nagy.emacs = {
 `packageRequires` becomes `propagatedBuildInputs` and `propagatedUserEnvPkgs`,
 so listing a dependency there installs it into every user's
 `emacsWithPackages` environment, which is wrong for a layer they never load.
-`buildRequires` reaches the build only: the package is on the load path while
-the source byte-compiles with warnings as errors, during the ERT run and in the
-development shell, and the installed package keeps no reference to it. Nothing
-has to declare it in `Package-Requires`; the header describes what users need.
+`buildRequires` reaches the build only: the installed package keeps no
+reference to it, and nothing has to declare it in `Package-Requires`, because
+the header describes what users need. The source byte-compiles against it with
+warnings as errors, and the part wraps it into the Emacs that runs the ERT
+suite, `checks.lint` and the development shell, so the optional layer is
+loadable while hacking.
+
+A tree-sitter grammar belongs here too, and it has to be the aggregated form,
+because an individual `tree-sitter-*` derivation keeps its library in `parser/`
+where no Emacs looks:
+
+```nix
+buildRequires = [
+  (pkgs.emacsPackages.treesit-grammars.with-grammars (g: [ g.tree-sitter-rust ]))
+];
+```
+
+The wrapper is also what sets `treesit-extra-load-path` from the packages'
+`lib` directories, and that is the only way a grammar becomes visible to a
+batch Emacs.
 
 The package is also `checks.<name>`. `nix flake check` builds every
 `checks.*` but only evaluates `packages.*`, so a package outside `checks`
@@ -213,10 +229,10 @@ inputs.my-package.packages.${system}.my-package.override {
 ```
 
 `emacsPackages` and `melpaBuild` default to that Emacs's own package set, so
-overriding `emacs` moves every dependency with it. Only the package moves:
-`checks.lint` and the development shell keep the Emacs from your `pkgs`,
-because they are separate derivations built from the option tree rather than
-from the overridden value.
+overriding `emacs` moves every dependency with it, and the ERT suite moves too,
+because it wraps that same package set. `checks.lint` and the development shell
+keep the Emacs from your `pkgs`, because they are separate derivations built
+from the option tree rather than from the overridden value.
 
 Version, metadata, the annotated `;; NIX-EMACS-PROGRAM:` patches and the test
 directory are read from `src` while the module evaluates, which is before any
