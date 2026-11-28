@@ -91,6 +91,19 @@ in
           '';
         };
 
+        buildRequires = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+          example = lib.literalExpression "[ pkgs.emacsPackages.evil ]";
+          description = ''
+            Elisp packages the source needs to byte-compile and test but not to
+            run: an optional integration layer that `require`s its target only
+            when the user asks for it. They join the load path of the build and
+            the test run, and the dev shell, without joining `packageRequires',
+            so installing this package never installs them for its users.
+          '';
+        };
+
         postPatch = lib.mkOption {
           type = lib.types.lines;
           default = "";
@@ -643,7 +656,17 @@ in
         shopt -s failglob
         test_args=$(printf -- "-l %s " test/*-test.el) || { echo 'no tests matched test/*-test.el' >&2; exit 1; }
         shopt -u failglob
+
+        # The dependencies are on `EMACSLOADPATH' as `<pkg>/share/emacs/site-lisp',
+        # and a nixpkgs Emacs package keeps its files one level below that, in
+        # `elpa/<pkg>-<version>'. `require' does not descend, so the setup hook
+        # alone leaves every declared dependency unloadable here, including the
+        # `packageRequires' ones. `package-initialize' is what turns those
+        # directories into package dirs, the same call `elpa2nix' makes for the
+        # compile; without it a test that loads the package under test, or a
+        # `buildRequires' layer, fails on `Cannot open load file'.
         emacs -batch -L . -L test \
+          --eval '(package-initialize)' \
           $test_args \
           -f ert-run-tests-batch-and-exit
 
@@ -681,6 +704,15 @@ in
             inherit version;
             src = cleanSrc;
             inherit (cfg) packageRequires;
+            # `packageRequires' becomes `propagatedBuildInputs' and
+            # `propagatedUserEnvPkgs', which is what installs a dependency into
+            # the user's environment. A build-only dependency takes the other
+            # side of that split: `buildInputs' is enough for the Emacs setup
+            # hook to put its `site-lisp' on `EMACSLOADPATH' for the build and
+            # the install-time compile, and the output keeps no reference.
+            # `nativeBuildInputs' would not: under `strictDeps' the setup hook
+            # skips that list, and the compile fails on the missing library.
+            buildInputs = cfg.buildRequires;
             turnCompilationWarningToError = true;
             meta = lib.filterAttrs (_: v: v != null) {
               inherit
@@ -733,6 +765,10 @@ in
           pkgs.emacs
         ]
         ++ cfg.devShell.extraPackages
+        # A build-only dependency is exactly the optional layer a human hacks on
+        # in this shell, so it arrives here rather than in a second
+        # `extraPackages' entry that could disagree with the build.
+        ++ cfg.buildRequires
         # The annotated programs are already in the package's closure through the
         # substituted path. On the shell's PATH they make the documented default
         # work while hacking, instead of a hand-written `extraPackages' entry per

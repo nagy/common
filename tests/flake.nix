@@ -137,6 +137,45 @@
               touch $out
             '';
 
+          # Guards `buildRequires': the optional file has to byte-compile
+          # against a package the build only knows, and the installed package
+          # must not carry that package. `nix flake check' evaluates packages
+          # but builds only checks, so the compiled file is asserted on the
+          # derivation's output rather than on the option.
+          checks.emacs-build-requires =
+            assert lib.assertMsg (
+              !(lib.elem pkgs.emacsPackages.dash config.packages.greeting-demo.propagatedBuildInputs)
+            ) "buildRequires leaked into propagatedBuildInputs, so it installs for every user";
+            pkgs.runCommand "emacs-build-requires" { } ''
+              compiled=$(echo ${config.packages.greeting-demo}/share/emacs/site-lisp/elpa/*/greeting-demo-optional.elc)
+              test -e "$compiled"
+              # A build-only dependency leaves no store path behind. A
+              # `packageRequires' entry does: it is propagated, so the built
+              # package names it even where no `.elc' could. grep exits 2 when it
+              # cannot read a path, so only a clean 1 counts as no match.
+              grep -rqF -- ${lib.escapeShellArg (toString pkgs.emacsPackages.dash)} \
+                ${config.packages.greeting-demo} \
+                && { echo "buildRequires is mentioned in the installed package" >&2; exit 1; }
+              test $? -eq 1
+              touch $out
+            '';
+
+          # Guards the devShell half of `buildRequires': the shell is what a
+          # human loads the optional layer in, and `nix flake check' only
+          # evaluates a devShell, so the check builds its inputs and requires
+          # dash through Emacs.
+          checks.emacs-build-requires-in-shell =
+            pkgs.runCommand "emacs-build-requires-in-shell"
+              {
+                nativeBuildInputs = config.devShells.emacs.nativeBuildInputs;
+              }
+              ''
+                emacs -batch \
+                  --eval '(package-initialize)' \
+                  --eval '(require (quote dash))'
+                touch $out
+              '';
+
           # Guards the automatic package check: `nix flake check' builds the
           # checks and only evaluates the packages, so without this entry the
           # fixture's ERT suite would never run in its consumer's gate.
@@ -182,6 +221,11 @@
             enable = true;
             src = ./emacs-demo;
             name = "greeting-demo";
+            # Backs `greeting-demo-optional.el', which the package does not
+            # declare: the fixture keeps dash off `packageRequires' so that a
+            # leak into the user's environment shows up in
+            # `checks.emacs-build-requires'.
+            buildRequires = [ pkgs.emacsPackages.dash ];
             # No `meta' on purpose: description, homepage, license,
             # maintainers and version all come from the fixture's header.
           };

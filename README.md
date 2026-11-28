@@ -177,6 +177,24 @@ Tests in `test/*-test.el` run under ERT during the package build, and
 `checks.lint` runs package-lint and checkdoc over the package and its tests.
 `packageRequires` takes derivations.
 
+An optional layer that `require`s a package most users never install goes in
+`buildRequires`, not `packageRequires`:
+
+```nix
+nagy.emacs = {
+  packageRequires = [ pkgs.emacsPackages.magit-section ];
+  buildRequires = [ pkgs.emacsPackages.evil ];
+};
+```
+
+`packageRequires` becomes `propagatedBuildInputs` and `propagatedUserEnvPkgs`,
+so listing a dependency there installs it into every user's
+`emacsWithPackages` environment, which is wrong for a layer they never load.
+`buildRequires` reaches the build only: the package is on the load path while
+the source byte-compiles with warnings as errors, during the ERT run and in the
+development shell, and the installed package keeps no reference to it. Nothing
+has to declare it in `Package-Requires`; the header describes what users need.
+
 The package is also `checks.<name>`. `nix flake check` builds every
 `checks.*` but only evaluates `packages.*`, so a package outside `checks`
 would leave the suite unrun in the gate. The check is named after the package

@@ -83,6 +83,25 @@ defcustom and its flake-side pin cannot disagree. An annotated program also
 joins `devShell`'s inputs, which is why no consumer needs an `extraPackages`
 entry for the program its defcustom defaults to.
 
+It owns the dependency split. `packageRequires` becomes `melpaBuild`'s
+`propagatedBuildInputs` and `propagatedUserEnvPkgs`, so everything listed there
+is installed into every user's environment. A package the source only needs to
+byte-compile an optional file belongs in `buildRequires` instead, which becomes
+`buildInputs`: the Emacs setup hook runs over that list and puts each package's
+`site-lisp` on `EMACSLOADPATH` for the build, the ERT run and the install-time
+compile, and the output keeps no reference to it. `nativeBuildInputs` would not
+do, because `strictDeps` keeps that list out of the env hooks and the compile
+fails on the missing library. The same list joins the devShell, so the optional
+layer is loadable under `nix develop` without a second `extraPackages` entry.
+
+The setup hook only adds `<pkg>/share/emacs/site-lisp`, and a nixpkgs Emacs
+package keeps its files one level below that in `elpa/<pkg>-<version>`, a
+directory `require` does not descend into. `elpa2nix` therefore calls
+`package-initialize` before it compiles, and the ERT `checkPhase` must do the
+same: without it every declared dependency, `packageRequires` included, is
+unloadable in the test run, so a test that loads the package under test fails
+on `Cannot open load file` while the build stays green.
+
 ### treefmt.nix
 
 Owns the formatter settings and nothing else. It stays a separate module because
@@ -103,6 +122,8 @@ their shell when it is there.
 - Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
 - Never silence a byte-compile warning of the package under build. `turnCompilationWarningToError` stays on; only a noisy third-party package may be silenced.
 - Never hand-write a `substituteInPlace` for a `defcustom` holding a program name. Put `;; NIX-EMACS-PROGRAM: <defcustom> <pkgs attribute> [<binary>]` next to the defcustom, so the default string exists once and the flake stays free of the pattern.
+- Never add a build-only dependency to `packageRequires`. It propagates into every user's environment through `propagatedUserEnvPkgs`; an optional layer's package goes in `buildRequires`, which reaches the load path of the build and the shell and nothing else.
+- Never drop `--eval '(package-initialize)'` from the ERT `checkPhase`. The setup hook puts `share/emacs/site-lisp` on `EMACSLOADPATH`, but the libraries sit in its `elpa/<pkg>-<version>` subdirectory, which `require` does not search; only `package-initialize` turns those into package dirs.
 - Keep the overridable arguments at the `melpaBuild` leaf: the Emacs, its package set and `melpaBuild`. Everything else is read from `cfg` during evaluation or built as a separate derivation, so an argument for it would produce a package that disagrees with the gate and the shell.
 - Keep the generated substitution on `--replace-fail`, and keep its `test -x`. A plain in-place edit that silently stops matching, or a binary name that `lib.getExe` concatenated without checking, ships a package which finds the program only if `$PATH` has it.
 - Match the annotation marker, not only the exact prefix, and tolerate leading whitespace and extra semicolons while doing it. A line carrying `NIX-EMACS-PROGRAM` in any other shape is an error, because an annotation that drops out of the scan is the one mistake that would leave the gate green.
@@ -130,5 +151,6 @@ their shell when it is there.
 - `checks.emacs-package-check` asserts that the package is in `checks`. `nix flake check` builds the checks and only evaluates the packages, so a part that stopped claiming it would leave every consumer's ERT run out of the gate while the gate stayed green.
 - `checks.emacs-meta-from-header` and `checks.emacs-program-in-shell` guard the two directions of the same idea: metadata read out of the file, and a program written back into the shell. Both assert on a derivation, not on an option.
 - `checks.emacs-override` guards the `.override` surface: an empty override must resolve to the same derivation, an `emacs` override must change it, and the generated program patch must survive it. Only a derivation proves the argument reached `melpaBuild`.
+- `checks.emacs-build-requires` guards the dependency split: the fixture's optional file byte-compiles against a package that `packageRequires` does not name, and the installed package must not carry it. Without the fixture's `buildRequires` the package build fails on the missing library, so the check cannot go green on an option that stopped reaching `buildInputs`. Its test file requires that layer, which is what proves the ERT run resolves it too, and `checks.emacs-build-requires-in-shell` proves the devShell does.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.
