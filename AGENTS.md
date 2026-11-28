@@ -54,6 +54,12 @@ its tests) and the Emacs devShell. The unstable version suffix needs the
 consumer's commit date, which is read once at the top of the file from
 top-level module arguments.
 
+It also owns the `;; NIX-EMACS-PROGRAM:` annotations: the `.el` files under
+`cleanSrc` are read at evaluation time, each line is resolved against the
+consumer's `pkgs`, and the result becomes a `substituteInPlace --replace-fail`
+run before `cfg.postPatch`. The pattern is cut out of the source itself, so a
+defcustom and its flake-side pin cannot disagree.
+
 ### treefmt.nix
 
 Owns the formatter settings and nothing else. It stays a separate module because
@@ -73,6 +79,10 @@ their shell when it is there.
 - Give every workspace member its own dependency derivation. One shared derivation compiles the whole graph once per member.
 - Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
 - Never silence a byte-compile warning of the package under build. `turnCompilationWarningToError` stays on; only a noisy third-party package may be silenced.
+- Never hand-write a `substituteInPlace` for a `defcustom` holding a program name. Put `;; NIX-EMACS-PROGRAM: <defcustom> <pkgs attribute> [<binary>]` next to the defcustom, so the default string exists once and the flake stays free of the pattern.
+- Keep the generated substitution on `--replace-fail`, and keep its `test -x`. A plain in-place edit that silently stops matching, or a binary name that `lib.getExe` concatenated without checking, ships a package which finds the program only if `$PATH` has it.
+- Match the annotation marker, not only the exact prefix, and tolerate leading whitespace and extra semicolons while doing it. A line carrying `NIX-EMACS-PROGRAM` in any other shape is an error, because an annotation that drops out of the scan is the one mistake that would leave the gate green.
+- Keep the annotation next to the defcustom it pins. The default is cut out of the source text, so the extractor only accepts `(defcustom <name> "..."`; a form it cannot read is an evaluation error, which is intended, and keeping the two together is what makes that error easy to fix.
 - Keep the workspace fixture in its nested `mkFlake` evaluation in `tests/flake.nix`. One `perSystem` can hold only one `nagy.rust`.
 - Keep the `checks.rust-shell` and `checks.emacs-shell` entries. `nix flake check` evaluates a devShell without building it, so a shell that breaks at build time would leave the gate green.
 
@@ -90,5 +100,6 @@ their shell when it is there.
 
 - The harness is the whole suite. A module change is correct when `nix flake check ./tests` passes, so a fix needs a fixture or a check that fails without it.
 - Name a regression check after the defect it guards, as `checks.rust-workspace-version` does.
+- `checks.emacs-program-patch` reads the built package and fails when the annotation did not reach it. Keep it: the substitution is generated, so only a built artifact proves the pattern still matches.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.

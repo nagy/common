@@ -96,6 +96,15 @@
           checks.rust-shell = config.devShells.rust;
           checks.emacs-shell = config.devShells.emacs;
 
+          # Guards the `;; NIX-EMACS-PROGRAM:' patch: the fixture's annotation
+          # has to reach the installed package as the program's store path. A
+          # build that skipped it would install the bare name and break only at
+          # runtime, where nothing looks in $PATH.
+          checks.emacs-program-patch = pkgs.runCommand "emacs-program-patch" { } ''
+            grep -rqF -- '${lib.getExe pkgs.hello}' ${config.packages.greeting-demo}
+            touch $out
+          '';
+
           nagy.emacs = {
             enable = true;
             src = ./emacs-demo;

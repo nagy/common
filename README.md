@@ -139,8 +139,41 @@ perSystem = {
 The version becomes `<version>-unstable-<date of the last commit>` unless
 `unstable = false`. Tests in `test/*-test.el` run under ERT during the package
 build, and `checks.lint` runs package-lint and checkdoc over the package and
-its tests. `packageRequires` takes derivations; `postPatch` is the hook for
-rewriting a hardcoded program name to its store path.
+its tests. `packageRequires` takes derivations.
+
+### Pinning a program held by a `defcustom`
+
+A program name in a `defcustom` needs no `postPatch`: annotate it, and the part
+rewrites the default to the program's store path.
+
+```elisp
+;; NIX-EMACS-PROGRAM: my-package-curl-program curl
+(defcustom my-package-curl-program "curl"
+  "Curl executable used to fetch the index.
+The Nix build pins this to the store path of `pkgs.curl'; elsewhere,
+install curl and leave the default."
+  :type 'string)
+```
+
+The second field is an attribute of the consumer's `pkgs`, so a program that
+does not come from nixpkgs arrives through an overlay. A third field picks the
+binary inside the package, for the packages `lib.getExe` cannot answer for:
+
+```elisp
+;; NIX-EMACS-PROGRAM: my-package-python-program python3 python3.12
+```
+
+These lines are read from `src` during evaluation, which is why `src` must be a
+plain path or a fetched source and not another derivation's output. Leading
+whitespace and extra semicolons are tolerated, because a `defcustom` may sit
+inside a nested form; any other line that mentions `NIX-EMACS-PROGRAM` fails
+evaluation rather than dropping out of the scan. The generated step uses
+`--replace-fail` and checks that the binary it patched in is executable, so a
+mistyped field, a renamed `defcustom` and a default that is no longer a literal
+string all stop the gate instead of shipping a package that looks a bare name
+up in `$PATH`. Anything the annotation cannot express (a list of programs, a
+plist of arguments) still goes through the `postPatch` hook, which runs after
+the generated patches.
 
 ## Things worth knowing
 

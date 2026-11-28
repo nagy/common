@@ -89,13 +89,15 @@ in
           type = lib.types.lines;
           default = "";
           example = lib.literalExpression ''
-            ''${lib.getExe' someCli "some-cli"}
+            substituteInPlace other.el --replace-fail "old" "new"
           '';
           description = ''
-            Shell lines run before the package is byte-compiled. The usual use
-            is rewriting a hardcoded program name to its store path, so the
-            installed package does not depend on `$PATH`:
-            `substituteInPlace <name>.el --replace-fail ...`
+            Shell lines run before the package is byte-compiled, after the
+            patches generated from `;; NIX-EMACS-PROGRAM:` annotations. The
+            usual use is rewriting a hardcoded value to a store path, so the
+            installed package does not depend on `$PATH`. A program name held
+            by a `defcustom` needs none of this: annotate the defcustom
+            instead.
           '';
         };
 
@@ -254,6 +256,138 @@ in
       lintMainFile = if cfg.lint.mainFile != null then cfg.lint.mainFile else "${cfg.name}.el";
       lintFiles = "*.el" + lib.optionalString testsEnabled " test/*.el";
 
+      # Program pinning, declared in the Elisp next to the defcustom it affects:
+      #
+      #   ;; NIX-EMACS-PROGRAM: my-package-curl-program curl
+      #   ;; NIX-EMACS-PROGRAM: my-package-python-program python3 python3.12
+      #
+      # The line names a defcustom, the nixpkgs attribute of the program it
+      # holds and, optionally, the binary inside that package. Everything else
+      # is derived from the source: the `substituteInPlace' pattern includes the
+      # default as written, so the annotation cannot drift away from a flake
+      # copy of the same string. Every `.el' under `src' is scanned, tests
+      # included: annotate the file that defines the defcustom. Reading `src' is
+      # why it must be a plain path or a fetched source, not a derivation output
+      # (that would be an IFD).
+      #
+      # The one accepted shape. Leading whitespace and extra semicolons are
+      # tolerated, because the defcustom may sit inside a nested form; anything
+      # else that mentions the marker is an error. A line the scan does not see
+      # would ship the bare program name and keep the gate green, which is the
+      # mistake this mechanism exists to prevent.
+      annotationMarker = "NIX-EMACS-PROGRAM";
+      annotationPattern = "[[:space:]]*;;+[[:space:]]*NIX-EMACS-PROGRAM:[[:space:]]+(.*)";
+
+      elispFiles =
+        map
+          (file: {
+            rel = lib.removePrefix "${toString cleanSrc}/" (toString file);
+            text = builtins.readFile file;
+          })
+          (
+            lib.filter (file: lib.hasSuffix ".el" (toString file)) (lib.filesystem.listFilesRecursive cleanSrc)
+          );
+
+      programAnnotations = lib.concatMap (
+        file:
+        lib.concatMap (
+          index:
+          let
+            line = lib.elemAt (lib.splitString "\n" file.text) index;
+            where = "${file.rel}:${toString (index + 1)}";
+            rest = builtins.match annotationPattern line;
+            # `lib.trim' also drops the `\r' of a CRLF checkout, which would
+            # otherwise end up inside the last field and produce an error that
+            # names a package which does exist.
+            fields =
+              if rest == null then
+                [ ]
+              else
+                lib.filter (field: field != "") (
+                  lib.splitString " " (builtins.replaceStrings [ "\t" ] [ " " ] (lib.trim (lib.head rest)))
+                );
+            count = lib.length fields;
+          in
+          if rest == null then
+            if lib.hasInfix annotationMarker line then
+              throw "${where}: an annotation must read exactly `;; NIX-EMACS-PROGRAM: <defcustom> <nixpkgs attribute> [<binary>]', got `${lib.trim line}'"
+            else
+              [ ]
+          else if count != 2 && count != 3 then
+            throw "${where}: expected a defcustom, a nixpkgs attribute and optionally a binary after `;; NIX-EMACS-PROGRAM:', got `${lib.trim line}'"
+          else
+            [
+              {
+                inherit (file) rel text;
+                inherit where;
+                symbol = lib.elemAt fields 0;
+                package = lib.elemAt fields 1;
+                binary = if count == 3 then lib.elemAt fields 2 else null;
+              }
+            ]
+        ) (lib.range 0 (lib.length (lib.splitString "\n" file.text) - 1))
+      ) elispFiles;
+
+      # One pair of substitutions per annotation. `--replace-fail' is the point
+      # of the exercise: a defcustom that moved, was reflowed or lost its string
+      # default stops the build instead of shipping a package that looks a bare
+      # program name up in `$PATH' at runtime.
+      programPatch =
+        {
+          rel,
+          text,
+          where,
+          symbol,
+          package,
+          binary,
+        }:
+        let
+          pkg =
+            if pkgs ? ${package} then
+              pkgs.${package}
+            else
+              throw "${where}: `NIX-EMACS-PROGRAM: ${symbol}' names `${package}', which is not an attribute of pkgs";
+
+          # `lib.getExe' only when the annotation names the binary: a package
+          # without `meta.mainProgram' cannot answer `lib.getExe'. Neither
+          # checks that the binary exists, which is why the patch below does.
+          exe =
+            if binary != null then
+              lib.getExe' pkg binary
+            else if (pkg.meta.mainProgram or null) != null then
+              lib.getExe pkg
+            else
+              throw "${where}: `${package}' declares no meta.mainProgram; name the binary as the third field of `NIX-EMACS-PROGRAM: ${symbol}'";
+
+          # The defcustom head up to and including the opening quote, plus the
+          # default, exactly as written. Group 1 therefore carries the
+          # whitespace after the symbol, which is what makes the pattern match
+          # a form broken over several lines.
+          head = builtins.match ".*(\\(defcustom[[:space:]]+${lib.escapeRegex symbol}[[:space:]]+)\"([^\"]*)\".*" text;
+        in
+        if head == null then
+          throw "${where}: `NIX-EMACS-PROGRAM: ${symbol}' needs a `(defcustom ${symbol} \"...\")' whose default is a literal string on the same form"
+        else if lib.hasSuffix "\\" (lib.elemAt head 1) then
+          throw "${where}: the default of `${symbol}' holds an escaped quote; pin it in `postPatch' instead"
+        else
+          ''
+            # `lib.getExe' only concatenates; a mistyped binary name would
+            # patch in a path that nothing provides and fail at runtime.
+            if [ ! -x ${lib.escapeShellArg exe} ]; then
+              # No backticks in this message: the shell would read them as
+              # command substitution.
+              echo "${where}: ${exe} is not an executable; check the binary field of the NIX-EMACS-PROGRAM annotation for ${symbol}" >&2
+              exit 1
+            fi
+            substituteInPlace ${lib.escapeShellArg rel} \
+              --replace-fail ${lib.escapeShellArg "${lib.elemAt head 0}\"${lib.elemAt head 1}\""} \
+              ${lib.escapeShellArg "${lib.elemAt head 0}\"${exe}\""}
+          '';
+
+      # Annotated patches first: `postPatch' is the escape hatch and may build
+      # on what they produced.
+      postPatch = lib.concatMapStrings programPatch programAnnotations + cfg.postPatch;
+
       # One "--eval <expr>" pair per expression. Escaping happens once, on the
       # whole argument list: the expressions routinely contain quotes,
       # parentheses and `\\|' alternations.
@@ -322,7 +456,7 @@ in
               ;
           };
         }
-        // lib.optionalAttrs (cfg.postPatch != "") { inherit (cfg) postPatch; }
+        // lib.optionalAttrs (postPatch != "") { inherit postPatch; }
         // lib.optionalAttrs testsEnabled {
           doCheck = true;
           inherit checkPhase;

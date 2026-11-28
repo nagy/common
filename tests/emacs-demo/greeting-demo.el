@@ -17,10 +17,22 @@
 
 ;;; Code:
 
+;; NIX-EMACS-PROGRAM: greeting-demo-hello-program hello
+(defcustom greeting-demo-hello-program "hello"
+  "Program printed by `greeting-demo-hello'.
+The Nix build replaces this default with the store path of `pkgs.hello';
+elsewhere, install hello and keep the default."
+  :type 'string
+  :group 'convenience)
+
 (defun greeting-demo-greet (name)
   "Return a greeting for NAME."
   (interactive "sName: ")
   (format "Hello, %s!" name))
+
+(defun greeting-demo-hello ()
+  "Return what the hello program prints."
+  (string-trim (shell-command-to-string greeting-demo-hello-program)))
 
 (provide 'greeting-demo)
 ;;; greeting-demo.el ends here
