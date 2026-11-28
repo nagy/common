@@ -54,11 +54,22 @@ its tests) and the Emacs devShell. The unstable version suffix needs the
 consumer's commit date, which is read once at the top of the file from
 top-level module arguments.
 
-It also owns the `;; NIX-EMACS-PROGRAM:` annotations: the `.el` files under
-`cleanSrc` are read at evaluation time, each line is resolved against the
-consumer's `pkgs`, and the result becomes a `substituteInPlace --replace-fail`
-run before `cfg.postPatch`. The pattern is cut out of the source itself, so a
-defcustom and its flake-side pin cannot disagree.
+It also owns the package header. `elispFiles` reads every `.el` under
+`cleanSrc` at evaluation time and serves both features: `mainFile` is located
+by its relative path, and `headerField`/`summary` take `Version:`, `URL:`,
+`Homepage:`, `SPDX-License-Identifier:`, `License:`, `Maintainer:`, `Author:`
+and the `;;; <file> --- <summary>` line from it. The `meta` options stay as
+overrides: a non-default value wins and skips the parse. Field names are
+matched case-insensitively (`lm-header` sets `case-fold-search t`, and
+package-build reads headers that way), the values are not.
+
+It also owns the `;; NIX-EMACS-PROGRAM:` annotations: each line is resolved
+against the consumer's `pkgs`, and the result becomes a
+`substituteInPlace --replace-fail` run before `cfg.postPatch`. The pattern is
+cut out of the source itself, so a
+defcustom and its flake-side pin cannot disagree. An annotated program also
+joins `devShell`'s inputs, which is why no consumer needs an `extraPackages`
+entry for the program its defcustom defaults to.
 
 ### treefmt.nix
 
@@ -90,7 +101,9 @@ their shell when it is there.
 
 - Option descriptions state the consequence of a setting, not its type: which output changes, which build breaks.
 - `lib.mkIf cfg.enable` wraps the whole `config.perSystem` body, so the option tree stays available with the part switched off.
-- `pname`, `version` and the description come from the manifest. Never restate them in the flake.
+- `pname`, `version` and the description come from the manifest. Never restate them in the flake. For an Emacs package the manifest is the `;;; <name>.el` header, so a flake sets `name`, `src` and at most the fields the consumer wants to overrule.
+- Read maintainers through `pkgs.lib.maintainers`, never `lib.maintainers`. flake-parts hands a perSystem module its own `nixpkgs.lib`, whose maintainer list is resolved relative to a flake-input path that lazy trees may never materialize; the consumer's `pkgs` always has it.
+- Keep header parsing on the main file only, and keep the main file at the top level of `src`. One `nagy.emacs` is one MELPA package: reconciling the banners of secondary files or tests invents a conflict that has no meaning, and a nested main file would build without its own ERT run.
 - Comments explain why the code has this shape and name the naive version that breaks.
 - Shell fragments inside derivations escape once, over the whole argument list, as `elisp` does in `emacs.nix`.
 - Check names: plain `<suffix>` for a single crate, `<member>-<suffix>` for a workspace member, so they cannot collide.
@@ -101,5 +114,6 @@ their shell when it is there.
 - The harness is the whole suite. A module change is correct when `nix flake check ./tests` passes, so a fix needs a fixture or a check that fails without it.
 - Name a regression check after the defect it guards, as `checks.rust-workspace-version` does.
 - `checks.emacs-program-patch` reads the built package and fails when the annotation did not reach it. Keep it: the substitution is generated, so only a built artifact proves the pattern still matches.
+- `checks.emacs-meta-from-header` and `checks.emacs-program-in-shell` guard the two directions of the same idea: metadata read out of the file, and a program written back into the shell. Both assert on a derivation, not on an option.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.

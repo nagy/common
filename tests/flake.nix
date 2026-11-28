@@ -105,15 +105,44 @@
             touch $out
           '';
 
+          # Guards the header parse: every field below comes from the fixture's
+          # package header, so a header the module stops reading leaves `meta'
+          # stale or empty while the build stays green.
+          checks.emacs-meta-from-header =
+            assert lib.assertMsg (
+              config.packages.greeting-demo.meta.license.spdxId == "GPL-3.0-or-later"
+            ) "license was not read from the SPDX header";
+            assert lib.assertMsg (
+              config.packages.greeting-demo.meta.maintainers == [ pkgs.lib.maintainers.nagy ]
+            ) "maintainers were not matched by email against lib.maintainers";
+            assert lib.assertMsg (lib.hasPrefix "0.1.0-unstable-" config.packages.greeting-demo.version)
+              "version was not read from the Version header";
+            pkgs.runCommand "emacs-meta-from-header" { } ''
+              test ${lib.escapeShellArg config.packages.greeting-demo.meta.homepage} = "https://github.com/nagy/common"
+              test ${lib.escapeShellArg config.packages.greeting-demo.meta.description} = "Demo package for the shared flake part"
+              touch $out
+            '';
+
+          # The package build keeps the annotated program in its closure; the
+          # shell is what a human uses. Running the program with the shell's own
+          # inputs on PATH is the environment `nix develop' produces, so a shell
+          # that lost the program fails here.
+          checks.emacs-program-in-shell =
+            pkgs.runCommand "emacs-program-in-shell"
+              {
+                nativeBuildInputs = config.devShells.emacs.nativeBuildInputs;
+              }
+              ''
+                hello > /dev/null
+                touch $out
+              '';
+
           nagy.emacs = {
             enable = true;
             src = ./emacs-demo;
             name = "greeting-demo";
-            meta = {
-              description = "Fixture package for the shared Emacs flake part";
-              license = lib.licenses.gpl3Plus;
-              homepage = "https://github.com/nagy/common";
-            };
+            # No `meta' on purpose: description, homepage, license,
+            # maintainers and version all come from the fixture's header.
           };
 
           # The format check covers the repository, not only this harness.

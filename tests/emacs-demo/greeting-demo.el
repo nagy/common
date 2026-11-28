@@ -1,8 +1,9 @@
 ;;; greeting-demo.el --- Demo package for the shared flake part  -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026 The Author
+;; Copyright (C) 2026 Daniel Nagy
 
-;; Author: The Author <author@example.com>
+;; Author: Daniel Nagy <danielnagy@posteo.de>
+;; Maintainer: Daniel Nagy <danielnagy@posteo.de>
 ;; URL: https://github.com/nagy/common
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1"))

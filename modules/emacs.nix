@@ -55,12 +55,18 @@ in
           '';
         };
 
-        version = lib.mkOption {
-          type = lib.types.str;
-          default = "0.1.0";
+        mainFile = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "other-name.el";
           description = ''
-            Upstream version. With `unstable = true` the module appends
-            `-unstable-<date>`, so bumping this is not needed for every commit.
+            File that carries the package header, at the top level of `src`.
+            Defaults to `<name>.el`. Every `meta` field not set below is read
+            from it, and package-lint treats it as the package, so secondary
+            files and tests may repeat the banner without becoming a second
+            truth. A file in a subdirectory is refused: melpaBuild unpacks the
+            package at the source root and the ERT phase loads from `.`, so a
+            nested file would build without its own tests running.
           '';
         };
 
@@ -68,9 +74,9 @@ in
           type = lib.types.bool;
           default = true;
           description = ''
-            Append `-unstable-<YYYY-MM-DD>` to `version`, using the date of the
-            consumer's last commit. Nix cannot parse arbitrary version strings,
-            and an unreleased package has no tag to point at.
+            Append `-unstable-<YYYY-MM-DD>` to the `Version:` header, using the
+            date of the consumer's last commit. Nix cannot parse arbitrary
+            version strings, and an unreleased package has no tag to point at.
           '';
         };
 
@@ -133,16 +139,6 @@ in
             '';
           };
 
-          mainFile = lib.mkOption {
-            type = lib.types.nullOr lib.types.str;
-            default = null;
-            description = ''
-              Value for `package-lint-main-file`. Defaults to `<name>.el`.
-              Mandatory once test files join the lint surface, otherwise
-              package-lint treats every test file as its own package.
-            '';
-          };
-
           prefixes = lib.mkOption {
             type = lib.types.listOf lib.types.str;
             default = [ ];
@@ -166,8 +162,14 @@ in
 
         meta = {
           description = lib.mkOption {
-            type = lib.types.str;
-            description = "One line, without the package name and without a trailing period.";
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = ''
+              One line, without the package name and without a trailing period.
+              `null` (the default) reads the `;;; <file> --- <summary>` line of
+              the main file, which is also what melpaBuild puts in the
+              generated `-pkg.el`.
+            '';
           };
 
           longDescription = lib.mkOption {
@@ -180,20 +182,34 @@ in
             type = lib.types.unspecified;
             default = null;
             example = lib.literalExpression "lib.licenses.gpl3Plus";
-            description = "License read from the file header, not guessed.";
+            description = ''
+              License as a `lib.licenses` entry. `null` (the default) reads
+              `;; SPDX-License-Identifier:` from the header, falling back to
+              `;; License:`, and fails when the value matches no `spdxId`.
+            '';
           };
 
           homepage = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            description = "Project URL.";
+            description = ''
+              Project URL. `null` (the default) reads `;; URL:` from the header,
+              falling back to `;; Homepage:`. With neither, melpaBuild supplies
+              its own default, the `https://melpa.org/#/<name>` page.
+            '';
           };
 
           maintainers = lib.mkOption {
-            type = lib.types.listOf lib.types.unspecified;
-            default = [ ];
+            type = lib.types.nullOr (lib.types.listOf lib.types.unspecified);
+            default = null;
             example = lib.literalExpression "with lib.maintainers; [ alice ]";
-            description = "Maintainers.";
+            description = ''
+              Maintainers. `null` (the default) reads `;; Maintainer:`, falling
+              back to `;; Author:`, and maps every `<email>` to its nixpkgs
+              maintainer; an empty list claims none. An address that nixpkgs
+              does not know stops evaluation, so a typo cannot ship silently.
+              An address written without `@` is not an address and is ignored.
+            '';
           };
 
           platforms = lib.mkOption {
@@ -248,12 +264,214 @@ in
 
       cleanSrc = lib.cleanSource cfg.src;
 
-      version = if cfg.unstable then "${cfg.version}-unstable-${commitDate}" else cfg.version;
+      # Every `.el' under `src', read at evaluation time. Both the package
+      # header and the `;; NIX-EMACS-PROGRAM:' annotations come from here, so
+      # neither is restated in the consumer's flake. Reading `src' is why it must
+      # be a plain path or a fetched source, not a derivation output (IFD).
+      elispFiles =
+        map
+          (file: {
+            rel = lib.removePrefix "${toString cleanSrc}/" (toString file);
+            text = builtins.readFile file;
+          })
+          (
+            lib.filter (file: lib.hasSuffix ".el" (toString file)) (lib.filesystem.listFilesRecursive cleanSrc)
+          );
+
+      # The file that carries the package header. One `nagy.emacs' is one MELPA
+      # package and one MELPA package has one header, so secondary files and
+      # tests may repeat the banner freely: only this file is authoritative.
+      mainFile =
+        if cfg.mainFile == null then
+          "${cfg.name}.el"
+        else if lib.hasInfix "/" cfg.mainFile then
+          throw "${cfg.mainFile}: mainFile must be a top-level file of src; melpaBuild unpacks the package at the root and the ERT phase loads from `.`"
+        else
+          cfg.mainFile;
+
+      mainText =
+        let
+          found = lib.findFirst (file: file.rel == mainFile) null elispFiles;
+        in
+        if found == null then
+          throw "${cfg.name}: no `${mainFile}' under src; set mainFile to the file that carries the package header"
+        else
+          found.text;
+
+      # A library header field, e.g. `;; URL: https://example.org'. The field
+      # name is matched case-insensitively, like `lm-header' with its
+      # `case-fold-search t': `;; Url:' is a spelling package-build accepts, and
+      # a flake that only saw the other one would report the MELPA homepage
+      # while the generated `-pkg.el' carried the real URL. The value keeps its
+      # case; only the name is lowercased for comparison.
+      headerField =
+        field: text:
+        let
+          wanted = lib.toLower field;
+          values = lib.filter (value: value != null) (
+            map (
+              line:
+              let
+                parts = builtins.match ";;+[[:space:]]*([^:[:space:]]+):[[:space:]]+(.+)" line;
+              in
+              if parts != null && lib.toLower (lib.head parts) == wanted then lib.elemAt parts 1 else null
+            ) (lib.splitString "\n" text)
+          );
+        in
+        if values == [ ] then null else lib.trim (lib.head values);
+
+      # `;;; <file> --- <summary>  -*- lexical-binding: t; -*-' holds the summary
+      # melpaBuild derives the `-pkg.el' description from, so `meta.description'
+      # reads it instead of repeating it. The `---' is anchored right after the
+      # file name: a summary containing ` --- ' must survive, and a greedy scan
+      # to the last one would cut it off. Trailing period dropped: nixpkgs style.
+      summary =
+        let
+          values = lib.filter (value: value != null) (
+            map (
+              line:
+              let
+                parts = builtins.match ";;;[[:space:]]+[^[:space:]]+[[:space:]]+---[[:space:]]+(.*)" line;
+              in
+              if parts == null then null else lib.trim (lib.head parts)
+            ) (lib.splitString "\n" mainText)
+          );
+        in
+        if values == [ ] then
+          null
+        else
+          let
+            value = lib.removeSuffix "." (lib.trim (lib.head (lib.splitString "-*-" (lib.head values))));
+          in
+          if value == "" then null else value;
+
+      description =
+        if cfg.meta.description != null then
+          cfg.meta.description
+        else if summary != null then
+          summary
+        else
+          throw "${mainFile}: no summary in a `;;; <file> --- <summary>' line; set meta.description";
+
+      # Two copies of a version string are one copy too many, so the header owns
+      # it and the flake cannot disagree.
+      headerVersion =
+        let
+          value = headerField "Version" mainText;
+        in
+        if value == null then
+          throw "${mainFile}: no `;; Version:' header, which melpaBuild requires"
+        else
+          value;
+
+      version = if cfg.unstable then "${headerVersion}-unstable-${commitDate}" else headerVersion;
+
+      homepage =
+        if cfg.meta.homepage != null then
+          cfg.meta.homepage
+        else
+          let
+            url = headerField "URL" mainText;
+          in
+          if url != null then url else headerField "Homepage" mainText;
+
+      # Every `lib.licenses' entry carries its SPDX ids, some of them a list, so
+      # the SPDX header resolves to the attrset the flake used to name by hand.
+      # nixpkgs has no two entries for one id, which is what makes the lookup
+      # unambiguous; a compound expression (`MIT OR Apache-2.0') matches nothing
+      # and stops evaluation.
+      licensesBySPDX = lib.listToAttrs (
+        lib.concatMap (
+          name:
+          map (id: {
+            name = lib.toLower id;
+            value = pkgs.lib.licenses.${name};
+          }) (lib.filter lib.isString (lib.toList (pkgs.lib.licenses.${name}.spdxId or [ ])))
+        ) (lib.attrNames pkgs.lib.licenses)
+      );
+
+      licenseText =
+        let
+          spdx = headerField "SPDX-License-Identifier" mainText;
+        in
+        if spdx != null then spdx else headerField "License" mainText;
+
+      license =
+        if cfg.meta.license != null then
+          cfg.meta.license
+        else if licenseText == null then
+          null
+        else if licensesBySPDX ? ${lib.toLower licenseText} then
+          licensesBySPDX.${lib.toLower licenseText}
+        else if pkgs.lib.licenses ? ${licenseText} then
+          pkgs.lib.licenses.${licenseText}
+        else
+          throw "${mainFile}: cannot map the license `${licenseText}' to a lib.licenses entry; set meta.license";
+
+      # `;; Author: Name <mail>' becomes the record `lib.maintainers.<handle>'
+      # would give, matched by address because that is what the header states.
+      #
+      # Read through `pkgs.lib': flake-parts hands its own nixpkgs.lib to a
+      # perSystem module, and that copy resolves `maintainers/maintainer-list.nix'
+      # relative to a flake-input path which lazy trees may never materialize.
+      # The consumer's `pkgs' always has the list.
+      maintainersByEmail = lib.listToAttrs (
+        lib.concatMap (
+          handle:
+          map
+            (email: {
+              name = lib.toLower email;
+              value = pkgs.lib.maintainers.${handle};
+            })
+            (
+              lib.filter (email: lib.isString email && lib.hasInfix "@" email) (
+                lib.toList (pkgs.lib.maintainers.${handle}.email or null)
+              )
+            )
+        ) (lib.attrNames pkgs.lib.maintainers)
+      );
+
+      # `Name <mail>' one or more times; a bare address is accepted too, because
+      # that is also legal in the header, so the fallback takes the word that
+      # holds the `@' rather than the whole `Name mail' piece.
+      emailsIn =
+        value:
+        let
+          pieces = lib.splitString "," value;
+          bracketed = lib.filter (match: match != null) (
+            map (piece: builtins.match ".*<([^<>]+)>.*" piece) pieces
+          );
+        in
+        if bracketed != [ ] then
+          map lib.head bracketed
+        else
+          lib.filter (word: lib.hasInfix "@" word) (
+            lib.concatMap (piece: lib.splitString " " (lib.replaceStrings [ "\t" ] [ " " ] piece)) pieces
+          );
+
+      maintainerHeader =
+        let
+          maintainer = headerField "Maintainer" mainText;
+        in
+        if maintainer != null then maintainer else headerField "Author" mainText;
+
+      maintainers =
+        if cfg.meta.maintainers != null then
+          cfg.meta.maintainers
+        else if maintainerHeader == null then
+          [ ]
+        else
+          map (
+            email:
+            if maintainersByEmail ? ${lib.toLower email} then
+              maintainersByEmail.${lib.toLower email}
+            else
+              throw "${mainFile}: no nixpkgs maintainer with the email `${email}'; set meta.maintainers instead"
+          ) (emailsIn maintainerHeader);
 
       testsDir = if cfg.tests.dir != null then cfg.tests.dir else (cfg.src + "/test");
       testsEnabled = if cfg.tests.enable != null then cfg.tests.enable else builtins.pathExists testsDir;
 
-      lintMainFile = if cfg.lint.mainFile != null then cfg.lint.mainFile else "${cfg.name}.el";
       lintFiles = "*.el" + lib.optionalString testsEnabled " test/*.el";
 
       # Program pinning, declared in the Elisp next to the defcustom it affects:
@@ -277,16 +495,6 @@ in
       # mistake this mechanism exists to prevent.
       annotationMarker = "NIX-EMACS-PROGRAM";
       annotationPattern = "[[:space:]]*;;+[[:space:]]*NIX-EMACS-PROGRAM:[[:space:]]+(.*)";
-
-      elispFiles =
-        map
-          (file: {
-            rel = lib.removePrefix "${toString cleanSrc}/" (toString file);
-            text = builtins.readFile file;
-          })
-          (
-            lib.filter (file: lib.hasSuffix ".el" (toString file)) (lib.filesystem.listFilesRecursive cleanSrc)
-          );
 
       programAnnotations = lib.concatMap (
         file:
@@ -328,10 +536,25 @@ in
         ) (lib.range 0 (lib.length (lib.splitString "\n" file.text) - 1))
       ) elispFiles;
 
-      # One pair of substitutions per annotation. `--replace-fail' is the point
-      # of the exercise: a defcustom that moved, was reflowed or lost its string
-      # default stops the build instead of shipping a package that looks a bare
-      # program name up in `$PATH' at runtime.
+      # The package an annotation names, looked up once: the patch below needs
+      # it for `lib.getExe', the devShell needs it for PATH, and both want the
+      # annotation's file and line when the attribute is wrong.
+      programPackage =
+        {
+          where,
+          symbol,
+          package,
+          ...
+        }:
+        if pkgs ? ${package} then
+          pkgs.${package}
+        else
+          throw "${where}: `NIX-EMACS-PROGRAM: ${symbol}' names `${package}', which is not an attribute of pkgs";
+
+      # One substitution per annotation. `--replace-fail' is the point of the
+      # exercise: a defcustom that moved, was reflowed or lost its string default
+      # stops the build instead of shipping a package that looks a bare program
+      # name up in `$PATH' at runtime.
       programPatch =
         {
           rel,
@@ -342,11 +565,7 @@ in
           binary,
         }:
         let
-          pkg =
-            if pkgs ? ${package} then
-              pkgs.${package}
-            else
-              throw "${where}: `NIX-EMACS-PROGRAM: ${symbol}' names `${package}', which is not an attribute of pkgs";
+          pkg = programPackage { inherit where symbol package; };
 
           # `lib.getExe' only when the annotation names the binary: a package
           # without `meta.mainProgram' cannot answer `lib.getExe'. Neither
@@ -388,6 +607,8 @@ in
       # on what they produced.
       postPatch = lib.concatMapStrings programPatch programAnnotations + cfg.postPatch;
 
+      annotatedPrograms = lib.unique (map programPackage programAnnotations);
+
       # One "--eval <expr>" pair per expression. Escaping happens once, on the
       # whole argument list: the expressions routinely contain quotes,
       # parentheses and `\\|' alternations.
@@ -401,7 +622,7 @@ in
         "-l"
         "package-lint"
       ]
-      ++ elisp "(setq package-lint-main-file \"${lintMainFile}\")"
+      ++ elisp "(setq package-lint-main-file \"${mainFile}\")"
       ++ lib.concatMap (
         prefix:
         elisp "(setq package-lint--sane-prefixes (concat package-lint--sane-prefixes \"\\\\|${prefix}\"))"
@@ -446,14 +667,13 @@ in
           inherit (cfg) packageRequires;
           turnCompilationWarningToError = true;
           meta = lib.filterAttrs (_: v: v != null) {
-            inherit (cfg.meta)
+            inherit
               description
-              longDescription
-              license
               homepage
+              license
               maintainers
-              platforms
               ;
+            inherit (cfg.meta) longDescription platforms;
           };
         }
         // lib.optionalAttrs (postPatch != "") { inherit postPatch; }
@@ -496,6 +716,11 @@ in
           pkgs.emacs
         ]
         ++ cfg.devShell.extraPackages
+        # The annotated programs are already in the package's closure through the
+        # substituted path. On the shell's PATH they make the documented default
+        # work while hacking, instead of a hand-written `extraPackages' entry per
+        # annotation.
+        ++ annotatedPrograms
         ++ lib.optional hasTreefmt config.treefmt.build.wrapper;
       };
     in

@@ -127,19 +127,55 @@ perSystem = {
     enable = true;
     src = ./.;
     name = "my-package";
-    meta = {
-      description = "What it does";
-      license = lib.licenses.gpl3Plus;
-      homepage = "https://github.com/me/my-package";
-    };
   };
 };
 ```
 
-The version becomes `<version>-unstable-<date of the last commit>` unless
-`unstable = false`. Tests in `test/*-test.el` run under ERT during the package
-build, and `checks.lint` runs package-lint and checkdoc over the package and
-its tests. `packageRequires` takes derivations.
+### Everything the header already says
+
+`name` and `src` are the only fields a flake has to state. The rest is read
+from the package header of the main file, `<name>.el` unless `mainFile` says
+otherwise:
+
+| header | field |
+| --- | --- |
+| `;; Version: 0.1.0` | `version`, with `-unstable-<date of the last commit>` appended unless `unstable = false` |
+| `;;; my-package.el --- What it does` | `meta.description`, without the trailing period |
+| `;; URL:` then `;; Homepage:` | `meta.homepage` |
+| `;; SPDX-License-Identifier: GPL-3.0-or-later` then `;; License:` | `meta.license`, resolved through the license's `spdxId` |
+| `;; Maintainer:` then `;; Author:` | `meta.maintainers`, each `<email>` mapped to its nixpkgs maintainer |
+
+Each field can still be set explicitly, and setting it skips the parse;
+`meta.maintainers = [ ]` is how you claim no maintainer. A missing header
+leaves its field unset, with four exceptions, all loud: no `Version:` header,
+no summary, a maintainer address that no nixpkgs entry carries, and a
+`License:` value that matches no SPDX id all stop evaluation rather than
+shipping a stale or empty value. `meta.homepage`, `meta.license` and
+`meta.maintainers` stay absent when their headers are, so a package without
+`URL:` gets no homepage from this part and melpaBuild's own fallback applies:
+its `https://melpa.org/#/<name>` page.
+
+Fields are matched case-insensitively, as `lm-header` does: `;; Url:` and
+`;; Version:` are read like their capitalised spellings, so the generated
+`-pkg.el` and `meta` cannot disagree.
+
+The header is read only from the main file. One `nagy.emacs` is one MELPA
+package and has one header, so secondary files and tests may repeat the banner
+without becoming a second truth. A file with a different name is `mainFile`:
+
+```nix
+nagy.emacs = {
+  mainFile = "other-name.el";
+};
+```
+
+It must sit at the top level of `src`: melpaBuild unpacks the package at the
+source root and the ERT phase loads from `.`, so a nested main file would build
+while its own tests never ran. The part refuses one.
+
+Tests in `test/*-test.el` run under ERT during the package build, and
+`checks.lint` runs package-lint and checkdoc over the package and its tests.
+`packageRequires` takes derivations.
 
 ### Pinning a program held by a `defcustom`
 
@@ -174,6 +210,11 @@ string all stop the gate instead of shipping a package that looks a bare name
 up in `$PATH`. Anything the annotation cannot express (a list of programs, a
 plist of arguments) still goes through the `postPatch` hook, which runs after
 the generated patches.
+
+Every annotated program is also added to the development shell, because it is
+already in the package's closure: the default value in the docstring works
+under `nix develop` without a second `devShell.extraPackages` entry per
+annotation.
 
 ## Things worth knowing
 
