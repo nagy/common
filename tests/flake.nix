@@ -112,6 +112,31 @@
             touch $out
           '';
 
+          # Guards the `makeOverridable' wrapper: the arguments a consumer can
+          # override must reach `melpaBuild', and nothing else may move. An
+          # empty override has to resolve to the same derivation, or the
+          # defaults stopped being the ones the option tree produced.
+          checks.emacs-override =
+            let
+              plain = config.packages.greeting-demo;
+              # `f { }.drvPath' would parse as `f ({ }.drvPath)', hence the parens.
+              same = plain.override { };
+              nox = plain.override { emacs = pkgs.emacs-nox; };
+            in
+            assert lib.assertMsg (
+              same.drvPath == plain.drvPath
+            ) "an empty override rebuilt the package, so the default arguments are not the ones used";
+            assert lib.assertMsg (nox.drvPath != plain.drvPath) "overriding emacs did not reach melpaBuild";
+            assert lib.assertMsg (
+              nox.pname == plain.pname && nox.version == plain.version
+            ) "the override changed more than the build Emacs";
+            pkgs.runCommand "emacs-override" { } ''
+              # The generated program patch comes from `src' and is not an argument
+              # of the overridable function, so it has to survive an override.
+              grep -rqF -- '${lib.getExe pkgs.hello}' ${nox}
+              touch $out
+            '';
+
           # Guards the automatic package check: `nix flake check' builds the
           # checks and only evaluates the packages, so without this entry the
           # fixture's ERT suite would never run in its consumer's gate.

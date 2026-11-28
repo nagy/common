@@ -55,6 +55,17 @@ its tests) and the Emacs devShell. The unstable version suffix needs the
 consumer's commit date, which is read once at the top of the file from
 top-level module arguments.
 
+Underneath all of that the `melpaBuild` call is a `lib.makeOverridable`
+result. Its arguments are the Emacs, that Emacs's package set and `melpaBuild`,
+so a downstream flake can write
+`inputs.<repo>.packages.${system}.<name>.override { emacs = pkgs.emacs31; }`.
+Nothing else is an argument, and that is the design, not an omission: `src`,
+`version`, `meta` and the annotated patches are read at evaluation time from
+`cfg.src`, and `checks.lint` and the devShell are separate derivations built
+from the option tree, so an argument that moved them would leave one artifact
+disagreeing with the others. Overriding `src` in particular would ship the
+fork's code while the ERT phase still ran the configured source's tests.
+
 It also owns the package header. `elispFiles` reads every `.el` under
 `cleanSrc` at evaluation time and serves both features: `mainFile` is located
 by its relative path, and `headerField`/`summary` take `Version:`, `URL:`,
@@ -92,6 +103,7 @@ their shell when it is there.
 - Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
 - Never silence a byte-compile warning of the package under build. `turnCompilationWarningToError` stays on; only a noisy third-party package may be silenced.
 - Never hand-write a `substituteInPlace` for a `defcustom` holding a program name. Put `;; NIX-EMACS-PROGRAM: <defcustom> <pkgs attribute> [<binary>]` next to the defcustom, so the default string exists once and the flake stays free of the pattern.
+- Keep the overridable arguments at the `melpaBuild` leaf: the Emacs, its package set and `melpaBuild`. Everything else is read from `cfg` during evaluation or built as a separate derivation, so an argument for it would produce a package that disagrees with the gate and the shell.
 - Keep the generated substitution on `--replace-fail`, and keep its `test -x`. A plain in-place edit that silently stops matching, or a binary name that `lib.getExe` concatenated without checking, ships a package which finds the program only if `$PATH` has it.
 - Match the annotation marker, not only the exact prefix, and tolerate leading whitespace and extra semicolons while doing it. A line carrying `NIX-EMACS-PROGRAM` in any other shape is an error, because an annotation that drops out of the scan is the one mistake that would leave the gate green.
 - Keep the annotation next to the defcustom it pins. The default is cut out of the source text, so the extractor only accepts `(defcustom <name> "..."`; a form it cannot read is an evaluation error, which is intended, and keeping the two together is what makes that error easy to fix.
@@ -117,5 +129,6 @@ their shell when it is there.
 - `checks.emacs-program-patch` reads the built package and fails when the annotation did not reach it. Keep it: the substitution is generated, so only a built artifact proves the pattern still matches.
 - `checks.emacs-package-check` asserts that the package is in `checks`. `nix flake check` builds the checks and only evaluates the packages, so a part that stopped claiming it would leave every consumer's ERT run out of the gate while the gate stayed green.
 - `checks.emacs-meta-from-header` and `checks.emacs-program-in-shell` guard the two directions of the same idea: metadata read out of the file, and a program written back into the shell. Both assert on a derivation, not on an option.
+- `checks.emacs-override` guards the `.override` surface: an empty override must resolve to the same derivation, an `emacs` override must change it, and the generated program patch must survive it. Only a derivation proves the argument reached `melpaBuild`.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.

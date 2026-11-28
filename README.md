@@ -183,6 +183,28 @@ would leave the suite unrun in the gate. The check is named after the package
 rather than `default` so that a flake enabling the Rust part as well keeps both
 its `checks.default` and this one.
 
+### Overriding the build Emacs
+
+`packages.<name>` is a `lib.makeOverridable` result, so a flake that consumes
+this package as an input can rebuild it against another Emacs:
+
+```nix
+inputs.my-package.packages.${system}.my-package.override {
+  emacs = pkgs.emacs-nox; # or emacs31, or any build carrying its own `pkgs`
+}
+```
+
+`emacsPackages` and `melpaBuild` default to that Emacs's own package set, so
+overriding `emacs` moves every dependency with it. Only the package moves:
+`checks.lint` and the development shell keep the Emacs from your `pkgs`,
+because they are separate derivations built from the option tree rather than
+from the overridden value.
+
+Version, metadata, the annotated `;; NIX-EMACS-PROGRAM:` patches and the test
+directory are read from `src` while the module evaluates, which is before any
+override exists, so they are not arguments of it. Set them in your flake, not
+through `.override`.
+
 ### Pinning a program held by a `defcustom`
 
 A program name in a `defcustom` needs no `postPatch`: annotate it, and the part

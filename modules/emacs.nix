@@ -650,29 +650,55 @@ in
         runHook postCheck
       '';
 
-      package = pkgs.emacsPackages.melpaBuild (
+      # The package stays overridable, so a flake that consumes it as an input
+      # can rebuild it against another Emacs:
+      #
+      #   inputs.my-package.packages.${system}.my-package.override {
+      #     emacs = pkgs.emacs31;
+      #   }
+      #
+      # The surface is the leaf of the build and nothing else. `melpaBuild'
+      # closes over the Emacs of its package set, so the set is derived from
+      # `emacs' here rather than passed through: an override of one argument
+      # moves every dependency with it, and a package set for a different Emacs
+      # cannot ride along unnoticed. Everything else the arguments below omit --
+      # `version', `meta', the `;; NIX-EMACS-PROGRAM:' patches, `testsDir' -- is
+      # computed from `cfg.src' above, at evaluation time, where an override
+      # applied afterwards cannot reach it. `src' stays out for that reason: an
+      # overridden source would ship the fork's code while the ERT phase still
+      # ran the configured source's tests. `checks.lint' and the devShell stay on
+      # the consumer's `pkgs.emacs' for the same reason, because they are built
+      # from the option tree rather than from this value.
+      package = lib.makeOverridable (
         {
-          pname = cfg.name;
-          inherit version;
-          src = cleanSrc;
-          inherit (cfg) packageRequires;
-          turnCompilationWarningToError = true;
-          meta = lib.filterAttrs (_: v: v != null) {
-            inherit
-              description
-              homepage
-              license
-              maintainers
-              ;
-            inherit (cfg.meta) longDescription platforms;
-          };
-        }
-        // lib.optionalAttrs (postPatch != "") { inherit postPatch; }
-        // lib.optionalAttrs testsEnabled {
-          doCheck = true;
-          inherit checkPhase;
-        }
-      );
+          emacs ? pkgs.emacs,
+          emacsPackages ? pkgs.emacsPackagesFor emacs,
+          melpaBuild ? emacsPackages.melpaBuild,
+        }:
+        melpaBuild (
+          {
+            pname = cfg.name;
+            inherit version;
+            src = cleanSrc;
+            inherit (cfg) packageRequires;
+            turnCompilationWarningToError = true;
+            meta = lib.filterAttrs (_: v: v != null) {
+              inherit
+                description
+                homepage
+                license
+                maintainers
+                ;
+              inherit (cfg.meta) longDescription platforms;
+            };
+          }
+          // lib.optionalAttrs (postPatch != "") { inherit postPatch; }
+          // lib.optionalAttrs testsEnabled {
+            doCheck = true;
+            inherit checkPhase;
+          }
+        )
+      ) { };
 
       hasTreefmt = options ? treefmt;
 
