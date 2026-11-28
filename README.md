@@ -1,0 +1,197 @@
+# common
+
+Reusable flake parts shared across my projects.
+
+Each part is a
+[flake-parts module](https://flake.parts/best-practices-for-module-writing.html)
+that codifies the flake boilerplate every repository used to repeat.
+The modules import nothing themselves: `pkgs` arrives as a `perSystem`
+argument, external libraries arrive through options, and no input of the
+consumer is read or traversed.
+
+The repository root is the published flake and declares no inputs, so it adds
+nothing to your lock file and there is nothing to `follows`:
+
+```nix
+inputs.common.url = "github:nagy/common";
+```
+
+The build and test harness lives in `tests/flake.nix`. Its inputs are test-only
+and never reach a consumer, which is also why no checks or fixtures are defined
+at the root: a flake input's lock entry records every input of its inputs.
+
+## Exports
+
+| `flakeModules` | What it provides |
+| --- | --- |
+| `rust` | crane-based packages, apps, checks, docs and devShell under `perSystem.nagy.rust` |
+| `emacs` | `melpaBuild` package, ERT run, package-lint/checkdoc gate and devShell under `perSystem.nagy.emacs` |
+| `treefmt` | the house formatter settings (nixfmt, rustfmt + options, taplo) |
+| `default` | `rust` and `emacs` in one import |
+
+`treefmt` is separate because it needs `treefmt-nix`'s own flake module to be
+imported as well (order does not matter); import it only in repositories that
+use treefmt.
+
+## Rust
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-parts.url = "github:hercules-ci/flake-parts";
+    crane.url = "github:ipetkov/crane";
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    common.url = "github:nagy/common";
+  };
+
+  outputs =
+    inputs@{
+      flake-parts,
+      crane,
+      treefmt-nix,
+      common,
+      ...
+    }:
+    flake-parts.lib.mkFlake { inherit inputs; } {
+      imports = [
+        treefmt-nix.flakeModule
+        common.flakeModules.treefmt
+        common.flakeModules.rust
+      ];
+      systems = [ "x86_64-linux" ];
+
+      perSystem =
+        { pkgs, ... }:
+        {
+          nagy.rust = {
+            enable = true;
+            src = ./.;
+            craneLib = crane.mkLib pkgs;
+            devShell.isDefault = true;
+          };
+        };
+    };
+}
+```
+
+That yields `packages.<crate>` (named from `Cargo.toml`), `packages.<crate>-doc`,
+`apps.default`, `checks.default` (tests), `checks.clippy`, `checks.doctests`
+(only when the crate has a library target) and `devShells.rust`.
+
+A Cargo workspace lists its members and the binary that backs the defaults.
+Every member gets its own dependency derivation, because cargo fingerprints
+dependencies per invocation:
+
+```nix
+nagy.rust = {
+  enable = true;
+  src = ./.;
+  craneLib = crane.mkLib pkgs;
+  members = {
+    my-app = ./crates/my-app/Cargo.toml;
+    my-core = ./crates/my-core/Cargo.toml;
+  };
+  primary = "my-app";
+};
+```
+
+Native bindings go through the same data as before:
+
+```nix
+nagy.rust = {
+  buildInputs = with pkgs; [ openssl ];
+  nativeBuildInputs = with pkgs; [ pkg-config cmake llvmPackages.libclang ];
+  env.LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+  linkRunpath = true; # libraries that are dlopen'd at runtime
+};
+```
+
+`pname`, `version` and the package description are read from the manifest by
+crane. The flake never restates them.
+
+## Emacs
+
+```nix
+imports = [
+  treefmt-nix.flakeModule
+  common.flakeModules.treefmt
+  common.flakeModules.emacs
+];
+
+perSystem = {
+  nagy.emacs = {
+    enable = true;
+    src = ./.;
+    name = "my-package";
+    meta = {
+      description = "What it does";
+      license = lib.licenses.gpl3Plus;
+      homepage = "https://github.com/me/my-package";
+    };
+  };
+};
+```
+
+The version becomes `<version>-unstable-<date of the last commit>` unless
+`unstable = false`. Tests in `test/*-test.el` run under ERT during the package
+build, and `checks.lint` runs package-lint and checkdoc over the package and
+its tests. `packageRequires` takes derivations; `postPatch` is the hook for
+rewriting a hardcoded program name to its store path.
+
+## Things worth knowing
+
+- **The published flake has no inputs.** The root `flake.nix` exports the four
+  `flakeModules` and nothing else. `nix flake metadata` has no `Inputs:`
+  section, and a consumer's lock gets a `common` node with no children.
+  Everything that needs `pkgs` lives in `tests/flake.nix` instead.
+- **No nixpkgs import.** `perSystem.pkgs` is what flake-parts hands over from
+  the consumer's `nixpkgs` input. A flake without that input sets
+  `perSystem._module.args.pkgs` itself. Inputs may be named anything.
+- **`craneLib` is an option.** Crane stays the consumer's input, so its
+  version is pinned in the consumer's lock file, not in this one.
+- **`packages.default` uses `mkDefault`.** A flake that enables both parts has
+  two candidates; pick one with `packages.default = config.packages.<name>;`.
+  (Same for `devShells.default`: set `devShell.isDefault = true` on the part
+  that owns it, because the shells are always exposed as `devShells.<part>`.)
+- **The Rust source is filtered, not just cleaned of VCS files.** Crane's
+  `cleanCargoSource` keeps directories, `*.rs`, `*.toml`, `Cargo.lock` and
+  `.cargo/config`, so a crate that reads locales, migrations or templates at
+  build time would lose them. Set `cleanSource = false` and hand in your own
+  `lib.cleanSourceWith` result in that case.
+- **Nothing here assumes the `treefmt` option exists.** Without the `treefmt`
+  module the shell simply has no formatter in it.
+- **The perSystem-only `self'` argument must not be read from these modules.**
+  It is built by transposing the flake's own outputs, so reading it re-enters
+  evaluation. The Emacs date comes from `self.sourceInfo` at flake level
+  instead.
+
+## Repository layout
+
+```text
+flake.nix           the published flake: no inputs, only flakeModules
+modules/*.nix       the parts themselves
+tests/flake.nix     the test harness: applies the parts to the fixtures
+tests/*/            fixtures (a single crate, a workspace, an Emacs package)
+```
+
+`tests/rust-simple` and `tests/rust-workspace` exercise single-crate and
+workspace mode; the workspace runs in a nested evaluation because one
+`perSystem` can hold only one `nagy.rust`. `tests/emacs-demo` exercises the
+Emacs part, including its lint gate.
+
+The harness is a flake of its own, so its commands take the path:
+
+```bash
+nix flake check ./tests   # fixtures: rust tests, clippy, doctests, ERT, lint
+nix build ./tests         # the single-crate fixture
+nix develop ./tests       # rust devShell
+
+# The formatter lives in the harness too. `nix fmt ./tests` does not work (Nix
+# drops the `?dir=` part of a directory flake for that command), so run the
+# formatter directly; it finds the repository root from the current directory.
+nix run ./tests#formatter.x86_64-linux
+```

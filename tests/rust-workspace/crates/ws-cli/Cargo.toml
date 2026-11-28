@@ -1,0 +1,10 @@
+[package]
+name = "ws-cli"
+version.workspace = true
+description = "Fixture workspace binary for the shared Rust flake part"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ws-core = { path = "../ws-core" }

@@ -1,0 +1,94 @@
+# AGENTS.md — common
+
+## Purpose
+
+`common` holds the flake-parts modules that every other repository of mine
+imports instead of copying: the house Rust build on crane, the house Emacs Lisp
+build on `melpaBuild`, and the shared treefmt settings. Nix with flakes, no
+nixpkgs floor of its own — the consumer's `pkgs` is what the parts see. License:
+AGPL-3.0-or-later.
+
+`README.md` is the page for a consumer and carries the usage examples. This file
+is for the person editing the modules.
+
+## Layout
+
+- `flake.nix` — the published flake. Exports `flakeModules.{default,rust,emacs,treefmt}` and declares no inputs.
+- `modules/rust.nix` — `perSystem.nagy.rust`: crane packages, docs, tests, clippy, doctests, apps and devShell.
+- `modules/emacs.nix` — `perSystem.nagy.emacs`: `melpaBuild` package, ERT in `checkPhase`, `checks.lint`, devShell.
+- `modules/treefmt.nix` — the formatter settings: nixfmt, rustfmt with its option string, taplo.
+- `modules/default.nix` — imports the Rust and the Emacs part and owns nothing else.
+- `tests/flake.nix` — the harness that applies the parts to the fixtures; the only place the test-only inputs live.
+- `tests/rust-simple/` — single-crate fixture; backs `packages.default`, the shell checks and `nix build ./tests`.
+- `tests/rust-workspace/` — two-member workspace fixture, exercised in a nested evaluation.
+- `tests/emacs-demo/` — Emacs fixture with a test suite and the package-lint/checkdoc gate.
+
+## Build and test
+
+- `nix flake check ./tests` — the gate. Run it before done.
+- `nix build ./tests` — the single-crate fixture only, for a fast loop.
+- `nix run ./tests#formatter.x86_64-linux` — treefmt. `nix fmt ./tests` cannot work: Nix drops the `?dir=` part of a directory flake for that command, so the formatter app is the entry point.
+
+## Architecture
+
+- Data flow: root `flake.nix` → `flakeModules.<part>` → the consumer's `flake-parts.lib.mkFlake` → `perSystem.nagy.<part>` options → packages, checks, apps, devShells. Nothing runs from this repository alone.
+- A part reads nothing from the consumer. `pkgs` arrives as a `perSystem` argument, `craneLib` arrives as an option, and no `inputs` attribute is traversed, so this flake adds no input and nothing to `follows`.
+- The harness imports the parts by path (`../modules/default.nix`) rather than through the flake, because the root flake has no inputs to follow.
+
+### rust.nix
+
+Owns the `nagy.rust` options and everything crane derives from them. A target is
+either the single root manifest or one workspace member; each target becomes a
+package, a `-doc` package and its checks.
+
+`commonArgs` is the one place a cargo invocation is built. The dependency
+derivation, package, docs, tests, clippy and doctests all consume that same
+attribute set, and every per-target difference (the `-p <member>` argument, the
+inherited version) is resolved before it is called.
+
+### emacs.nix
+
+Owns `nagy.emacs`, the `melpaBuild` call, the ERT `checkPhase` that globs
+`test/*-test.el`, `checks.lint` (package-lint and checkdoc over the package and
+its tests) and the Emacs devShell. The unstable version suffix needs the
+consumer's commit date, which is read once at the top of the file from
+top-level module arguments.
+
+### treefmt.nix
+
+Owns the formatter settings and nothing else. It stays a separate module because
+whether the `treefmt` option exists is knowable only from the module arguments;
+the other two parts probe it with `options ? treefmt` and add the wrapper to
+their shell when it is there.
+
+## Rules
+
+- Never add an input to the root `flake.nix`. It is the published flake, and every input of an input lands in the consumer's lock file. Test-only inputs belong in `tests/flake.nix`.
+- Define no checks, packages or fixtures at the root, for the same reason. They live under `tests/`.
+- Never import nixpkgs or crane from a module, and never read `inputs` there. A part that pinned its own would overrule the consumer's `follows`.
+- Never read the perSystem `self'` argument. It is built by transposing this flake's own outputs, so reading it re-enters evaluation; the commit date comes from top-level `self.sourceInfo` instead.
+- Keep default-name claims as `mkDefault` (`packages.default`, `devShells.default`). A flake that enables both parts names the winner itself; a part that forces the name takes that choice away.
+- Do not move the treefmt settings into `rust.nix` or `emacs.nix`. Whether `options.treefmt` exists evaluates before a perSystem module builds its key structure, and the read recurses.
+- Feed every derivation of one target the identical `commonArgs`. Cargo fingerprints dependencies per invocation, so one differing argument silently recompiles the dependency graph inside every package and check.
+- Give every workspace member its own dependency derivation. One shared derivation compiles the whole graph once per member.
+- Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
+- Never silence a byte-compile warning of the package under build. `turnCompilationWarningToError` stays on; only a noisy third-party package may be silenced.
+- Keep the workspace fixture in its nested `mkFlake` evaluation in `tests/flake.nix`. One `perSystem` can hold only one `nagy.rust`.
+- Keep the `checks.rust-shell` and `checks.emacs-shell` entries. `nix flake check` evaluates a devShell without building it, so a shell that breaks at build time would leave the gate green.
+
+## Conventions
+
+- Option descriptions state the consequence of a setting, not its type: which output changes, which build breaks.
+- `lib.mkIf cfg.enable` wraps the whole `config.perSystem` body, so the option tree stays available with the part switched off.
+- `pname`, `version` and the description come from the manifest. Never restate them in the flake.
+- Comments explain why the code has this shape and name the naive version that breaks.
+- Shell fragments inside derivations escape once, over the whole argument list, as `elisp` does in `emacs.nix`.
+- Check names: plain `<suffix>` for a single crate, `<member>-<suffix>` for a workspace member, so they cannot collide.
+- Commit messages: imperative subject line, one semantic change per commit.
+
+## Testing
+
+- The harness is the whole suite. A module change is correct when `nix flake check ./tests` passes, so a fix needs a fixture or a check that fails without it.
+- Name a regression check after the defect it guards, as `checks.rust-workspace-version` does.
+- A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
+- `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.
