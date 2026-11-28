@@ -69,11 +69,15 @@
             # crane comes from this flake's own inputs, not from `inputs'`:
             # `inputs'` only carries the transposed per-system attributes.
             craneLib = crane.mkLib pkgs;
-            devShell.isDefault = true;
             # Guards the devShell env merge: mkShell refuses an `env` attribute
             # that is also passed as a derivation argument.
             env.LD_LIBRARY_PATH = "";
           };
+
+          # Both parts claim `devShells.default` as an `mkDefault`, which is an
+          # evaluation conflict, so the harness names the winner. A flake with
+          # one part needs no such line.
+          devShells.default = config.devShells.rust;
 
           # Both parts offer a default package; the harness says which one wins.
           packages.default = lib.mkForce config.packages.rust-simple;
@@ -95,6 +99,9 @@
           # shell broken at build time would leave the checks green.
           checks.rust-shell = config.devShells.rust;
           checks.emacs-shell = config.devShells.emacs;
+          # Guards the `mkDefault' claim: with both parts enabled the bare claim
+          # is an evaluation conflict, so this line proves the pick resolves.
+          checks.dev-shell-default = config.devShells.default;
 
           # Guards the `;; NIX-EMACS-PROGRAM:' patch: the fixture's annotation
           # has to reach the installed package as the program's store path. A

@@ -71,7 +71,6 @@ use treefmt.
             enable = true;
             src = ./.;
             craneLib = crane.mkLib pkgs;
-            devShell.isDefault = true;
           };
         };
     };
@@ -80,7 +79,8 @@ use treefmt.
 
 That yields `packages.<crate>` (named from `Cargo.toml`), `packages.<crate>-doc`,
 `apps.default`, `checks.default` (tests), `checks.clippy`, `checks.doctests`
-(only when the crate has a library target) and `devShells.rust`.
+(only when the crate has a library target), `devShells.rust` and, because this
+flake enables one part, `devShells.default`.
 
 A Cargo workspace lists its members and the binary that backs the defaults.
 Every member gets its own dependency derivation, because cargo fingerprints
@@ -227,10 +227,14 @@ annotation.
   `perSystem._module.args.pkgs` itself. Inputs may be named anything.
 - **`craneLib` is an option.** Crane stays the consumer's input, so its
   version is pinned in the consumer's lock file, not in this one.
-- **`packages.default` uses `mkDefault`.** A flake that enables both parts has
-  two candidates; pick one with `packages.default = config.packages.<name>;`.
-  (Same for `devShells.default`: set `devShell.isDefault = true` on the part
-  that owns it, because the shells are always exposed as `devShells.<part>`.)
+- **`packages.default` and `devShells.default` use `mkDefault`.** Each part
+  claims both names at the lowest priority, so a flake that enables one part
+  gets them for free: `nix build` and `nix develop` need no extra line. A flake
+  that enables two has two candidates, and evaluation reports the option as
+  defined twice; name the winner with
+  `packages.default = config.packages.<name>;` and
+  `devShells.default = config.devShells.<part>;`. The shells stay available as
+  `devShells.<part>` either way.
 - **The Rust source is filtered, not just cleaned of VCS files.** Crane's
   `cleanCargoSource` keeps directories, `*.rs`, `*.toml`, `Cargo.lock` and
   `.cargo/config`, so a crate that reads locales, migrations or templates at

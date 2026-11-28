@@ -232,15 +232,6 @@ in
             description = "Attribute name of the development shell.";
           };
 
-          isDefault = lib.mkOption {
-            type = lib.types.bool;
-            default = false;
-            description = ''
-              Also expose the shell as `devShells.default`. Leave it off when
-              another part also wants that name.
-            '';
-          };
-
           extraPackages = lib.mkOption {
             type = lib.types.listOf lib.types.package;
             default = [ ];
@@ -734,13 +725,12 @@ in
         lint = lintCheck;
       };
 
-      devShells = lib.mkIf cfg.devShell.enable (
-        {
-          ${cfg.devShell.name} = devShell;
-        }
-        // lib.optionalAttrs cfg.devShell.isDefault {
-          default = devShell;
-        }
-      );
+      devShells = lib.mkIf cfg.devShell.enable {
+        ${cfg.devShell.name} = devShell;
+        # `mkDefault' so a flake that enables one part gets a default shell for
+        # free, and one that enables two can still name the winner itself. The
+        # same claim on both sides is the signal, not a silent coin toss.
+        default = lib.mkDefault devShell;
+      };
     };
 }
