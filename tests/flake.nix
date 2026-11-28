@@ -112,6 +112,15 @@
             touch $out
           '';
 
+          # Guards the automatic package check: `nix flake check' builds the
+          # checks and only evaluates the packages, so without this entry the
+          # fixture's ERT suite would never run in its consumer's gate.
+          checks.emacs-package-check =
+            assert lib.assertMsg (
+              config.checks ? greeting-demo
+            ) "the package is not in checks, so `nix flake check' would skip the ERT run";
+            config.packages.greeting-demo;
+
           # Guards the header parse: every field below comes from the fixture's
           # package header, so a header the module stops reading leaves `meta'
           # stale or empty while the build stays green.

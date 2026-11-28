@@ -15,7 +15,7 @@ is for the person editing the modules.
 
 - `flake.nix` — the published flake. Exports `flakeModules.{default,rust,emacs,treefmt}` and declares no inputs.
 - `modules/rust.nix` — `perSystem.nagy.rust`: crane packages, docs, tests, clippy, doctests, apps and devShell.
-- `modules/emacs.nix` — `perSystem.nagy.emacs`: `melpaBuild` package, ERT in `checkPhase`, `checks.lint`, devShell.
+- `modules/emacs.nix` — `perSystem.nagy.emacs`: `melpaBuild` package, ERT in `checkPhase`, `checks.<name>` and `checks.lint`, devShell.
 - `modules/treefmt.nix` — the formatter settings: nixfmt, rustfmt with its option string, taplo.
 - `modules/default.nix` — imports the Rust and the Emacs part and owns nothing else.
 - `tests/flake.nix` — the harness that applies the parts to the fixtures; the only place the test-only inputs live.
@@ -49,7 +49,8 @@ inherited version) is resolved before it is called.
 ### emacs.nix
 
 Owns `nagy.emacs`, the `melpaBuild` call, the ERT `checkPhase` that globs
-`test/*-test.el`, `checks.lint` (package-lint and checkdoc over the package and
+`test/*-test.el`, `checks.<name>` (the package itself, so the ERT run is in the
+gate), `checks.lint` (package-lint and checkdoc over the package and
 its tests) and the Emacs devShell. The unstable version suffix needs the
 consumer's commit date, which is read once at the top of the file from
 top-level module arguments.
@@ -114,6 +115,7 @@ their shell when it is there.
 - The harness is the whole suite. A module change is correct when `nix flake check ./tests` passes, so a fix needs a fixture or a check that fails without it.
 - Name a regression check after the defect it guards, as `checks.rust-workspace-version` does.
 - `checks.emacs-program-patch` reads the built package and fails when the annotation did not reach it. Keep it: the substitution is generated, so only a built artifact proves the pattern still matches.
+- `checks.emacs-package-check` asserts that the package is in `checks`. `nix flake check` builds the checks and only evaluates the packages, so a part that stopped claiming it would leave every consumer's ERT run out of the gate while the gate stayed green.
 - `checks.emacs-meta-from-header` and `checks.emacs-program-in-shell` guard the two directions of the same idea: metadata read out of the file, and a program written back into the shell. Both assert on a derivation, not on an option.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.

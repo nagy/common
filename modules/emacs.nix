@@ -721,7 +721,15 @@ in
         default = lib.mkDefault package;
       };
 
-      checks = lib.mkIf cfg.lint.enable {
+      checks = {
+        # `nix flake check' builds every `checks.*' but only evaluates
+        # `packages.*', so the ERT run inside the package build would stay out
+        # of the gate. The check carries the package's name, not `default': the
+        # Rust part claims `checks.default', and an `mkDefault' that lost to it
+        # would drop the suite from a flake that enables both parts.
+        ${cfg.name} = package;
+      }
+      // lib.optionalAttrs cfg.lint.enable {
         lint = lintCheck;
       };
 

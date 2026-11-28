@@ -177,6 +177,12 @@ Tests in `test/*-test.el` run under ERT during the package build, and
 `checks.lint` runs package-lint and checkdoc over the package and its tests.
 `packageRequires` takes derivations.
 
+The package is also `checks.<name>`. `nix flake check` builds every
+`checks.*` but only evaluates `packages.*`, so a package outside `checks`
+would leave the suite unrun in the gate. The check is named after the package
+rather than `default` so that a flake enabling the Rust part as well keeps both
+its `checks.default` and this one.
+
 ### Pinning a program held by a `defcustom`
 
 A program name in a `defcustom` needs no `postPatch`: annotate it, and the part
