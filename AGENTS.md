@@ -59,14 +59,24 @@ Underneath all of that the `melpaBuild` call is a `lib.makeOverridable`
 result. Its arguments are the Emacs, that Emacs's package set and `melpaBuild`,
 so a downstream flake can write
 `inputs.<repo>.packages.${system}.<name>.override { emacs = pkgs.emacs31; }`.
-Nothing else is an argument, and that is the design, not an omission: `src`,
-`version`, `meta` and the annotated patches are read at evaluation time from
-`cfg.src`, so an argument for them would leave one artifact disagreeing with the
-others. Overriding `src` in particular would ship the fork's code while the ERT
-phase still ran the configured source's tests. The ERT phase wraps the package
-set of this leaf, so the suite follows the override; `checks.lint` and the
-devShell are separate derivations built from the option tree, so they do not.
+Its default is the `nagy.emacs.emacs` option, which is what keeps the package,
+the tests, the lint gate and the shell on one Emacs: the option moves all four,
+an override moves the package alone. Nothing else is an argument, and that is
+the design, not an omission: `src`, `version`, `meta` and the annotated patches
+are read at evaluation time from `cfg.src`, so an argument for them would leave
+one artifact disagreeing with the others. Overriding `src` in particular would
+ship the fork's code while the ERT phase still ran the configured source's
+tests.
 
+`emacs` takes a plain Emacs derivation, never an `emacsWithPackages` result,
+and its `apply` refuses one. The wrapper is a `runCommand`: it carries no setup
+hook, so nothing would put the dependencies on `EMACSLOADPATH` and both
+`packageRequires` and `buildRequires` would stop reaching the build, and it
+carries no `withNativeCompilation`, so `melpaBuild` would silently skip its
+native-compile stage. Extra Elisp packages belong in the two dependency
+options, which the part wraps itself; a flake that sets `emacs` takes them from
+`pkgs.emacsPackagesFor` that Emacs, because the module receives derivations and
+cannot re-resolve them.
 
 It also owns the package header. `elispFiles` reads every `.el` under
 `cleanSrc` at evaluation time and serves both features: `mainFile` is located
@@ -108,11 +118,11 @@ from the packages' `lib` directories, which is the only way a tree-sitter
 grammar becomes visible to a batch run.
 
 `wrapEmacs` is applied twice on purpose. The lint gate and the devShell are
-separate derivations built from the option tree, so they wrap `pkgs.emacs`. The
+separate derivations built from the option tree, so they wrap `cfg.emacs`. The
 ERT phase lives inside the package, so it wraps the package set it is built
 with: an `.override` of the build Emacs then moves the suite with the bytecode
 it tests, instead of running one Emacs's output under another. The devShell
-also keeps the plain `pkgs.emacs` beside the wrapper, because only a real Emacs
+also keeps the plain `cfg.emacs` beside the wrapper, because only a real Emacs
 carries the setup hook that exports `EMACSLOADPATH` for `extraPackages`; the
 plain one wins the `emacs` name on `PATH` either way, so a hook puts the
 wrapper's `bin` in front.
@@ -139,7 +149,8 @@ their shell when it is there.
 - Never hand-write a `substituteInPlace` for a `defcustom` holding a program name. Put `;; NIX-EMACS-PROGRAM: <defcustom> <pkgs attribute> [<binary>]` next to the defcustom, so the default string exists once and the flake stays free of the pattern.
 - Never add a build-only dependency to `packageRequires`. It propagates into every user's environment through `propagatedUserEnvPkgs`; an optional layer's package goes in `buildRequires`, which reaches the load path of the build and the shell and nothing else.
 - Never drop `--eval '(package-initialize)'` from the ERT `checkPhase`. The setup hook puts `share/emacs/site-lisp` on `EMACSLOADPATH`, but the libraries sit in its `elpa/<pkg>-<version>` subdirectory, which `require` does not search; only `package-initialize` turns those into package dirs.
-- Keep the overridable arguments at the `melpaBuild` leaf: the Emacs, its package set and `melpaBuild`. Everything else is read from `cfg` during evaluation or built as a separate derivation, so an argument for it would produce a package that disagrees with the gate and the shell.
+- Keep the overridable arguments at the `melpaBuild` leaf: the Emacs, its package set and `melpaBuild`, with the option's Emacs as the default. Everything else is read from `cfg` during evaluation or built as a separate derivation, so an argument for it would produce a package that disagrees with the gate and the shell.
+- Keep `emacs` a plain Emacs derivation, and keep the `apply` that enforces it. An `emacsWithPackages` result has no setup hook, so the dependencies' load path disappears and both dependency options stop working, and it has no `withNativeCompilation`, so the native compile drops out silently; the type alone accepts one.
 - Never call `emacs` from `PATH` in the ERT `checkPhase` or the lint gate. The build's own Emacs sees neither `elpa` packages nor tree-sitter grammars; a `wrapEmacs` binary is the one that carries both, so name it.
 - Keep the generated substitution on `--replace-fail`, and keep its `test -x`. A plain in-place edit that silently stops matching, or a binary name that `lib.getExe` concatenated without checking, ships a package which finds the program only if `$PATH` has it.
 - Match the annotation marker, not only the exact prefix, and tolerate leading whitespace and extra semicolons while doing it. A line carrying `NIX-EMACS-PROGRAM` in any other shape is an error, because an annotation that drops out of the scan is the one mistake that would leave the gate green.
@@ -167,6 +178,7 @@ their shell when it is there.
 - `checks.emacs-package-check` asserts that the package is in `checks`. `nix flake check` builds the checks and only evaluates the packages, so a part that stopped claiming it would leave every consumer's ERT run out of the gate while the gate stayed green.
 - `checks.emacs-meta-from-header` and `checks.emacs-program-in-shell` guard the two directions of the same idea: metadata read out of the file, and a program written back into the shell. Both assert on a derivation, not on an option.
 - `checks.emacs-override` guards the `.override` surface: an empty override must resolve to the same derivation, an `emacs` override must change it, the ERT runner has to follow it, and the generated program patch must survive it. Only a derivation proves the argument reached `melpaBuild`.
+- `checks.emacs-option` guards the `emacs` option against a nested evaluation: the package's `buildInputs` must name the configured Emacs and the lint gate's wrapped runner must be rebuilt for it. Both assertions are on derivations, and the nested instance is never built.
 - `checks.emacs-build-requires` guards the dependency split: the fixture's optional file byte-compiles against a package that `packageRequires` does not name, and the installed package must not carry it. Without the fixture's `buildRequires` the package build fails on the missing library, so the check cannot go green on an option that stopped reaching `buildInputs`. The install-time compile of its optional file is what proves `buildInputs` carries the list, its test file is what proves the wrapped ERT run resolves it, and `checks.emacs-build-requires-in-shell` proves the devShell does. The fixture's `greeting-demo-treesit-test.el` is the same guard for a grammar, which only a wrapped Emacs can see; its assertion passes no DETAIL argument, because that form returns a non-nil reason list when the grammar is missing and would pass regardless.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.

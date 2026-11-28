@@ -42,6 +42,35 @@
           # The workspace code path (one dependency derivation per member) needs a
           # second `nagy.rust` instance, and a perSystem can only hold one, so it
           # runs in a nested evaluation.
+          # The `emacs' option needs a second `nagy.emacs' to point at a
+          # different Emacs, and a perSystem holds only one.
+          otherEmacs = flake-parts.lib.mkFlake { inherit inputs; } {
+            imports = [ ../modules/emacs.nix ];
+            systems = [ system ];
+
+            perSystem =
+              { pkgs, ... }:
+              let
+                # Dependencies belong to the Emacs that builds them, so setting
+                # the option means taking them from its package set.
+                noxPackages = pkgs.emacsPackagesFor pkgs.emacs-nox;
+              in
+              {
+                nagy.emacs = {
+                  enable = true;
+                  src = ./emacs-demo;
+                  name = "greeting-demo";
+                  emacs = pkgs.emacs-nox;
+                  # The fixture's optional layer needs them, and this instance
+                  # exists to prove the Emacs choice, not to be built.
+                  buildRequires = [
+                    noxPackages.dash
+                    (noxPackages.treesit-grammars.with-grammars (g: [ g.tree-sitter-json ]))
+                  ];
+                };
+              };
+          };
+
           workspace = flake-parts.lib.mkFlake { inherit inputs; } {
             imports = [ ../modules/rust.nix ];
             systems = [ system ];
@@ -163,6 +192,22 @@
                 ${config.packages.greeting-demo} \
                 && { echo "buildRequires is mentioned in the installed package" >&2; exit 1; }
               test $? -eq 1
+              touch $out
+            '';
+
+          # Guards the `emacs' option: the package must be built by the Emacs it
+          # names, and the wrapped runner that the tests, the lint gate and the
+          # shell share has to be rebuilt for it. Both are read off a
+          # derivation, and the nested instance is only evaluated, so no second
+          # Emacs tree is built here.
+          checks.emacs-option =
+            assert lib.assertMsg (lib.elem pkgs.emacs-nox
+              otherEmacs.packages.${system}.greeting-demo.buildInputs
+            ) "the emacs option did not reach melpaBuild";
+            assert lib.assertMsg (
+              otherEmacs.checks.${system}.lint.nativeBuildInputs != config.checks.lint.nativeBuildInputs
+            ) "the wrapped runner ignores the emacs option";
+            pkgs.runCommand "emacs-option" { } ''
               touch $out
             '';
 

@@ -231,8 +231,37 @@ inputs.my-package.packages.${system}.my-package.override {
 `emacsPackages` and `melpaBuild` default to that Emacs's own package set, so
 overriding `emacs` moves every dependency with it, and the ERT suite moves too,
 because it wraps that same package set. `checks.lint` and the development shell
-keep the Emacs from your `pkgs`, because they are separate derivations built
-from the option tree rather than from the overridden value.
+are separate derivations built from the option tree, where an override applied
+afterwards cannot reach.
+
+To move every artifact at once, set the option instead:
+
+```nix
+nagy.emacs = {
+  emacs = pkgs.emacs-nox;
+};
+```
+
+That value is also the `.override` default, so the package and the rest of the
+part name the same Emacs. It takes a plain Emacs derivation, not an
+`emacsWithPackages` result, and evaluation stops on one: a wrapper carries no
+setup hook, so the build would lose the load path of both dependency options,
+and no `withNativeCompilation`, so the native compile would quietly stop.
+
+Elisp packages that the build, the tests or the shell need go in
+`packageRequires` and `buildRequires`, and a flake that sets `emacs` takes them
+from that Emacs's own set, since the derivations are passed through as given:
+
+```nix
+let
+  emacs = pkgs.emacs-nox;
+  emacsPackages = pkgs.emacsPackagesFor emacs;
+in
+nagy.emacs = {
+  inherit emacs;
+  buildRequires = [ emacsPackages.evil ];
+};
+```
 
 Version, metadata, the annotated `;; NIX-EMACS-PROGRAM:` patches and the test
 directory are read from `src` while the module evaluates, which is before any

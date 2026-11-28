@@ -52,6 +52,12 @@ in
             Extra Elisp packages belong in `packageRequires' and
             `buildRequires'; the part wraps them itself.
           '';
+          apply =
+            value:
+            if value ? withNativeCompilation then
+              value
+            else
+              throw "nagy.emacs.emacs must be a plain Emacs derivation, not an `emacsWithPackages' result: a wrapper carries no setup hook, so the load path of every dependency would disappear, and no `withNativeCompilation', so the native compile would be skipped";
         };
 
         src = lib.mkOption {
@@ -511,7 +517,7 @@ in
       # package and takes the wrapper of the package set it is built with --
       # `ertPhase' below -- so an override of the build Emacs tests the bytecode
       # it produced instead of another Emacs's.
-      runEmacs = wrapEmacs pkgs.emacsPackages;
+      runEmacs = wrapEmacs (pkgs.emacsPackagesFor cfg.emacs);
 
       # Program pinning, declared in the Elisp next to the defcustom it affects:
       #
@@ -718,22 +724,23 @@ in
       #     emacs = pkgs.emacs31;
       #   }
       #
-      # The surface is the leaf of the build and nothing else. `melpaBuild'
-      # closes over the Emacs of its package set, so the set is derived from
-      # `emacs' here rather than passed through: an override of one argument
-      # moves every dependency with it, and a package set for a different Emacs
-      # cannot ride along unnoticed. Everything else the arguments below omit --
-      # `version', `meta', the `;; NIX-EMACS-PROGRAM:' patches, `testsDir' -- is
-      # computed from `cfg.src' above, at evaluation time, where an override
-      # applied afterwards cannot reach it. `src' stays out for that reason: an
-      # overridden source would ship the fork's code while the ERT phase still
-      # ran the configured source's tests. The ERT phase wraps this same package
-      # set, so the suite follows the override; `checks.lint' and the devShell
-      # stay on the consumer's `pkgs.emacs', because they are separate
-      # derivations built from the option tree.
+      # The surface is the leaf of the build and nothing else, and its default
+      # is the `emacs' option, so the package and the rest of the part name the
+      # same Emacs. `melpaBuild' closes over the Emacs of its package set, so the
+      # set is derived from `emacs' here rather than passed through: an override
+      # of one argument moves every dependency with it, and a package set for a
+      # different Emacs cannot ride along unnoticed. Everything else the
+      # arguments below omit -- `version', `meta', the `;; NIX-EMACS-PROGRAM:'
+      # patches, `testsDir' -- is computed from `cfg.src' above, at evaluation
+      # time, where an override applied afterwards cannot reach it. `src' stays
+      # out for that reason: an overridden source would ship the fork's code
+      # while the ERT phase still ran the configured source's tests. `runEmacs'
+      # stays out as well, which is the argument for the option: an override
+      # moves the package alone, the option moves the tests, the lint gate and
+      # the shell with it.
       package = lib.makeOverridable (
         {
-          emacs ? pkgs.emacs,
+          emacs ? cfg.emacs,
           emacsPackages ? pkgs.emacsPackagesFor emacs,
           melpaBuild ? emacsPackages.melpaBuild,
         }:
@@ -806,7 +813,7 @@ in
           # Emacs stays for its own: it is what exports the `EMACSLOADPATH' that
           # `extraPackages' and the dependencies below need, and the wrapper
           # inherits and extends it.
-          pkgs.emacs
+          cfg.emacs
         ]
         ++ cfg.devShell.extraPackages
         # A build-only dependency is exactly the optional layer a human hacks on
