@@ -228,6 +228,14 @@ would leave the suite unrun in the gate. The check is named after the package
 rather than `default` so that a flake enabling the Rust part as well keeps both
 its `checks.default` and this one.
 
+A fixture the suite spawns keeps its portable shebang. The ERT phase merges
+`test/` into the build directory and runs `patchShebangs` over it, so
+`#!/usr/bin/env bash` becomes the builder's bash: a build sandbox has no
+`/usr/bin/env`, and the same file has to stay runnable from a checkout. An
+interpreter the build does not carry is still yours to provide, through
+`checkInputs`; a `#!` naming a missing program is rewritten to an empty one and
+fails when spawned, which reads as a missing file rather than a missing input.
+
 ### Overriding the build Emacs
 
 `packages.<name>` is a `lib.makeOverridable` result, so a flake that consumes

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fixture for the ERT phase's shebang patch.  The portable `#!' line above
+# cannot run in a build sandbox, which has no /usr/bin/env, and the `[[' below
+# cannot run under a POSIX sh.  The test that spawns this file therefore passes
+# only once the phase rewrote the shebang of the copied test tree.
+set -euo pipefail
+
+name="${1:-world}"
+
+if [[ -z "$name" ]]; then
+  printf 'the name is empty\n' >&2
+  exit 1
+fi
+
+printf 'Hello, %s!\n' "$name"

@@ -701,10 +701,21 @@ in
       ertPhase = emacs: ''
         runHook preCheck
 
-        # melpaBuild stages only the files matched by `files' (root *.el by
-        # default), so the test tree is not in the build directory. Copy it back
-        # from the store.
-        cp -r ${testsDir} ./test
+        # melpaBuild unpacks the whole source tree, so the default `test' of
+        # `src' is already in the build directory; a `tests.dir' pointing
+        # elsewhere is not. Merge instead of copying into it, because `cp -r'
+        # with an existing destination nests a second tree inside it.
+        mkdir -p ./test
+        cp -r ${testsDir}/. ./test
+
+        # A fixture the suite spawns keeps a portable `#!/usr/bin/env bash'
+        # line, and a build sandbox has no /usr/bin/env, so it would not run
+        # here.  Rewrite the `#!' line of every executable script in the test
+        # tree to an interpreter the build has; data fixtures stay untouched,
+        # because only files with the exec bit are considered.  An interpreter
+        # the build does not have is still the consumer's problem: it belongs
+        # in `checkInputs'.
+        patchShebangs ./test
 
         # Glob the test files so a new test/<unit>-test.el needs no flake edit.
         # printf repeats "-l %s" per match. failglob turns an empty glob into a
