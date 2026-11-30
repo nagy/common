@@ -749,6 +749,15 @@ in
             pname = cfg.name;
             inherit version;
             src = cleanSrc;
+            # Never take this package from a substituter, and never ship the
+            # build to a remote builder. Two different escapes, hence two
+            # attributes: `allowSubstitutes = false' stops Nix substituting the
+            # output (unless `always-allow-substitutes' overrides it), and
+            # `preferLocalBuild' keeps the build on this machine when
+            # distributed building is on. A cache can then never answer with a
+            # package built from another source tree.
+            allowSubstitutes = false;
+            preferLocalBuild = true;
             inherit (cfg) packageRequires;
             # `packageRequires' becomes `propagatedBuildInputs' and
             # `propagatedUserEnvPkgs', which is what installs a dependency into
@@ -783,6 +792,10 @@ in
       lintCheck =
         pkgs.runCommand "${cfg.name}-lint"
           {
+            # Same two attributes as the package: the gate is cheap, so a
+            # cached or remotely built result is never worth having.
+            allowSubstitutes = false;
+            preferLocalBuild = true;
             nativeBuildInputs = [
               runEmacs
               # Gives Emacs a private writable HOME (it writes ~/.emacs.d and tramp
