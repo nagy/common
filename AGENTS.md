@@ -22,6 +22,7 @@ is for the person editing the modules.
 - `tests/rust-simple/` — single-crate fixture; backs `packages.default`, the shell checks and `nix build ./tests`.
 - `tests/rust-workspace/` — two-member workspace fixture, exercised in a nested evaluation.
 - `tests/emacs-demo/` — Emacs fixture with a test suite and the package-lint/checkdoc gate.
+- `tests/emacs-pkg-demo/` — Emacs fixture whose name ends in `-pkg`, for `lint.mainFileCopy`.
 
 ## Build and test
 
@@ -120,6 +121,18 @@ it is on `PATH` for `checkPhase` alone and the output names none of it.
 `buildInputs` would put it in the package's closure, and `buildRequires` would
 send a non-Elisp package through `emacsWithPackages`.
 
+`lint.mainFileCopy` exists for one package-lint defect: a `-pkg.el` main file is
+read as an old-style `(define-package ...)` descriptor, so a package whose name
+ends in `-pkg` cannot be linted against its own header. The gate then runs twice: the
+main file first with no `package-lint-main-file`, so the real header keeps its
+main-file checks, then every other top-level `*.el` file and `test/*.el` against
+`.lint-main/<name>-core.el`. The copy sits in a directory that neither
+`*.el` nor `test/*.el` matches, so checkdoc never sees it and the first pass
+never lints it as a secondary file; its stem is not the package name, which is
+why `name` joins the sane prefixes for the second pass. A secondary library such
+as an `ol-` file must not restate `Package-Requires` there: the copy carries the
+header, and package-lint reads the dependencies from it.
+
 The setup hook only adds `<pkg>/share/emacs/site-lisp`, and a nixpkgs Emacs
 package keeps its files one level below that in `elpa/<pkg>-<version>`, a
 directory `require` does not descend into. `elpa2nix` therefore calls
@@ -161,6 +174,7 @@ their shell when it is there.
 - Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
 - Never silence a byte-compile warning of the package under build. `turnCompilationWarningToError` stays on; only a noisy third-party package may be silenced.
 - Never hand-write a `substituteInPlace` for a `defcustom` holding a program name. Put `;; NIX-EMACS-PROGRAM: <defcustom> <pkgs attribute> [<binary>]` next to the defcustom, so the default string exists once and the flake stays free of the pattern.
+- Set `lint.mainFileCopy` for a package whose own name ends in `-pkg`. package-lint reads that main file name as an old-style descriptor, so the gate has to lint the tests through a copy; the option is the whole fix, and a hand-written lint check in the consumer only repeats it.
 - Never add a build-only dependency to `packageRequires`. It propagates into every user's environment through `propagatedUserEnvPkgs`; an optional layer's package goes in `buildRequires`, which reaches the load path of the build and the shell and nothing else.
 - Keep a program the ERT run drives, and a check-only setup hook, in `checkInputs`. It reaches `checkPhase` as `nativeCheckInputs`, so it is on that `PATH` and in no other, and the installed package names none of it; `buildRequires` is for Elisp and cannot carry a non-Elisp package, because `wrapEmacs` hands the list to `emacsWithPackages`.
 - Never drop `--eval '(package-initialize)'` from the ERT `checkPhase`. The setup hook puts `share/emacs/site-lisp` on `EMACSLOADPATH`, but the libraries sit in its `elpa/<pkg>-<version>` subdirectory, which `require` does not search; only `package-initialize` turns those into package dirs.
@@ -194,6 +208,8 @@ their shell when it is there.
 - `checks.emacs-program-patch` reads the built package and fails when the annotation did not reach it. Keep it: the substitution is generated, so only a built artifact proves the pattern still matches.
 - `checks.emacs-package-check` asserts that the package is in `checks`. `nix flake check` builds the checks and only evaluates the packages, so a part that stopped claiming it would leave every consumer's ERT run out of the gate while the gate stayed green.
 - `checks.emacs-meta-from-header` and `checks.emacs-program-in-shell` guard the two directions of the same idea: metadata read out of the file, and a program written back into the shell. Both assert on a derivation, not on an option.
+- `tests/emacs-demo` is the lint gate's fixture. `tests/emacs-pkg-demo` is the guard for `lint.mainFileCopy`: package-lint reads a `-pkg.el` main file as an old-style descriptor, so its gate only builds when the copied main file is what the test pass names.
+- `checks.emacs-main-file-copy` guards `lint.mainFileCopy`. It greps the nested fixture's lint derivation for the copy's name, because that name is the mechanism, and names the built gate as a dependency so a package-lint failure is a failure here. Keep it: the option's absence shows up as a red gate, never as a silent skip.
 - `checks.emacs-override` guards the `.override` surface: an empty override must resolve to the same derivation, an `emacs` override must change it, the ERT runner has to follow it, and the generated program patch must survive it. Only a derivation proves the argument reached `melpaBuild`.
 - `checks.emacs-option` guards the `emacs` option against a nested evaluation: the package's `buildInputs` must name the configured Emacs and the lint gate's wrapped runner must be rebuilt for it. Both assertions are on derivations, and the nested instance is never built.
 - `checks.emacs-build-requires` guards the dependency split: the fixture's optional file byte-compiles against a package that `packageRequires` does not name, and the installed package must not carry it. Without the fixture's `buildRequires` the package build fails on the missing library, so the check cannot go green on an option that stopped reaching `buildInputs`. The install-time compile of its optional file is what proves `buildInputs` carries the list, its test file is what proves the wrapped ERT run resolves it, and `checks.emacs-build-requires-in-shell` proves the devShell does. The fixture's `greeting-demo-treesit-test.el` is the same guard for a grammar, which only a wrapped Emacs can see; its assertion passes no DETAIL argument, because that form returns a non-nil reason list when the grammar is missing and would pass regardless.

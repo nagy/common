@@ -208,6 +208,23 @@ in
               are one `advice-add` on `package-initialize` each.
             '';
           };
+
+          mainFileCopy = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = ''
+              Lint the tests through a renamed copy of the main file. package-lint
+              reads a `package-lint-main-file` whose name ends in `-pkg.el` as an
+              old-style `(define-package ...)` descriptor, so a package named
+              `foo-pkg` cannot be linted against its own main file: it stops with
+              "Malformed package descriptor file". With this option the gate lints
+              the main file on its own first, so its header keeps the main-file
+              checks, then lints the other top-level `*.el` files and `test/*.el`
+              against `.lint-main/<name>-core.el`, a copy that no glob or checkdoc
+              run reaches. Its stem is not the package name, so `name` joins the
+              sane prefixes for that second pass.
+            '';
+          };
         };
 
         meta = {
@@ -515,6 +532,29 @@ in
 
       lintFiles = "*.el" + lib.optionalString testsEnabled " test/*.el";
 
+      # A `-pkg.el' main file cannot be handed to package-lint: it reads that name
+      # as an old-style `(define-package ...)' descriptor and stops with
+      # "Malformed package descriptor file". The copy is what the second pass
+      # reads instead; it lives in a directory no glob descends into, so checkdoc
+      # never sees it and the first pass never lints it as a second file.
+      mainFileCopyPath = ".lint-main/${cfg.name}-core.el";
+
+      # Every top-level `.el' but the main file itself. Under `mainFileCopy' the
+      # lint pass becomes two: the main file alone, where its header keeps the
+      # main-file checks, then everything else as a secondary file of the copy. A
+      # secondary library therefore must not restate the package's headers; the
+      # copy carries them, which is the same rule the package follows.
+      secondaryFiles = map (file: file.rel) (
+        lib.filter (file: !(lib.hasInfix "/" file.rel) && file.rel != mainFile) elispFiles
+      );
+
+      # `name' joins the list only when the copy is the main file, because here
+      # package-lint derives a secondary file's prefix from the copy's stem
+      # (`<name>-core') instead of from the package name.
+      sanePrefixes =
+        mainFileArg:
+        cfg.lint.prefixes ++ lib.optional (mainFileArg == mainFileCopyPath) (lib.escapeRegex cfg.name);
+
       # One wrapper carries the `buildRequires' packages into every Emacs that
       # runs the package rather than builds it: a plain Emacs cannot see them,
       # because a package installed by `elpa' sits in `elpa/<pkg>-<version>', and
@@ -677,21 +717,26 @@ in
         expr
       ];
 
-      packageLintArgs = [
-        "--batch"
-        "-l"
-        "package-lint"
-      ]
-      ++ elisp "(setq package-lint-main-file \"${mainFile}\")"
-      ++ lib.concatMap (
-        prefix:
-        elisp "(setq package-lint--sane-prefixes (concat package-lint--sane-prefixes \"\\\\|${prefix}\"))"
-      ) cfg.lint.prefixes
-      ++ lib.concatMap elisp cfg.lint.extraEval
-      ++ [
-        "-f"
-        "package-lint-batch-and-exit"
-      ];
+      # A null `mainFileArg' is the first pass of `mainFileCopy': every
+      # top-level file is then linted as its own main file, which is the only way
+      # the package's own header keeps its main-file checks.
+      packageLintArgs =
+        mainFileArg:
+        [
+          "--batch"
+          "-l"
+          "package-lint"
+        ]
+        ++ lib.optionals (mainFileArg != null) (elisp "(setq package-lint-main-file \"${mainFileArg}\")")
+        ++ lib.concatMap (
+          prefix:
+          elisp "(setq package-lint--sane-prefixes (concat package-lint--sane-prefixes \"\\\\|${prefix}\"))"
+        ) (sanePrefixes mainFileArg)
+        ++ lib.concatMap elisp cfg.lint.extraEval
+        ++ [
+          "-f"
+          "package-lint-batch-and-exit"
+        ];
 
       # Byte-compilation warnings fail the build: the cheapest lint the package
       # will ever get. Silence only noisy third-party warnings, never your own.
@@ -838,7 +883,18 @@ in
             # of the lint surface.
             cp -r ${cleanSrc}/. .
 
-            ${runEmacs}/bin/emacs ${lib.escapeShellArgs packageLintArgs} ${lintFiles}
+            ${runEmacs}/bin/emacs ${
+              lib.escapeShellArgs (packageLintArgs (if cfg.lint.mainFileCopy then null else mainFile))
+            } ${if cfg.lint.mainFileCopy then lib.escapeShellArgs [ mainFile ] else lintFiles}
+            ${lib.optionalString (cfg.lint.mainFileCopy && testsEnabled) ''
+              # The copy stands in for the main file, because package-lint cannot
+              # read one whose name ends in `-pkg.el'. Every other file lints as a
+              # secondary file of it, so the package's own header stays the only
+              # place that declares its dependencies.
+              mkdir -p ${lib.dirOf mainFileCopyPath}
+              cp ${mainFile} ${mainFileCopyPath}
+              ${runEmacs}/bin/emacs ${lib.escapeShellArgs (packageLintArgs mainFileCopyPath)} ${lib.escapeShellArgs secondaryFiles} test/*.el
+            ''}
 
             # checkdoc exits 0 even when it finds problems, so gate on output.
             lint_log=$(${runEmacs}/bin/emacs --batch -l checkdoc \

@@ -71,6 +71,25 @@
               };
           };
 
+          # A package whose own name ends in `-pkg' cannot be linted against its
+          # own main file, so `lint.mainFileCopy' needs a second `nagy.emacs' too:
+          # a perSystem holds only one.
+          pkgDemo = flake-parts.lib.mkFlake { inherit inputs; } {
+            imports = [ ../modules/emacs.nix ];
+            systems = [ system ];
+
+            perSystem =
+              { ... }:
+              {
+                nagy.emacs = {
+                  enable = true;
+                  src = ./emacs-pkg-demo;
+                  name = "pkg-demo";
+                  lint.mainFileCopy = true;
+                };
+              };
+          };
+
           workspace = flake-parts.lib.mkFlake { inherit inputs; } {
             imports = [ ../modules/rust.nix ];
             systems = [ system ];
@@ -138,6 +157,19 @@
           # runtime, where nothing looks in $PATH.
           checks.emacs-program-patch = pkgs.runCommand "emacs-program-patch" { } ''
             grep -rqF -- '${lib.getExe pkgs.hello}' ${config.packages.greeting-demo}
+            touch $out
+          '';
+
+          # Guards `lint.mainFileCopy': package-lint reads a `-pkg.el' main file as
+          # an old-style descriptor, so the fixture's lint gate only builds when the
+          # test pass points at the copied main file.  The grep reads the gate's
+          # derivation to prove which file it names, because that name is the whole
+          # mechanism; naming the built gate as well is what proves package-lint
+          # accepts the fixture at all.
+          checks.emacs-main-file-copy = pkgs.runCommand "emacs-main-file-copy" { } ''
+            grep -qF -- 'pkg-demo-core.el' ${pkgDemo.checks.${system}.lint.drvPath} \
+              || { echo "the lint gate did not point package-lint at the copy of the main file, so a -pkg.el package cannot be linted" >&2; exit 1; }
+            test -e ${pkgDemo.checks.${system}.lint}
             touch $out
           '';
 

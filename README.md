@@ -177,6 +177,22 @@ Tests in `test/*-test.el` run under ERT during the package build, and
 `checks.lint` runs package-lint and checkdoc over the package and its tests.
 `packageRequires` takes derivations.
 
+A package whose own name ends in `-pkg` needs `lint.mainFileCopy`, because
+package-lint reads a main file called `<something>-pkg.el` as an old-style
+`(define-package ...)` descriptor and refuses to lint against it:
+
+```nix
+nagy.emacs = {
+  name = "foo-pkg";
+  lint.mainFileCopy = true;
+};
+```
+
+The gate then lints the main file on its own first, and lints the other
+top-level `*.el` files and `test/*.el` against `.lint-main/<name>-core.el`, a
+copy of the main file. The copy's stem is not the package name, so `name` joins
+the sane prefixes for that second pass on its own.
+
 An optional layer that `require`s a package most users never install goes in
 `buildRequires`, not `packageRequires`:
 
@@ -369,7 +385,8 @@ tests/*/            fixtures (a single crate, a workspace, an Emacs package)
 `tests/rust-simple` and `tests/rust-workspace` exercise single-crate and
 workspace mode; the workspace runs in a nested evaluation because one
 `perSystem` can hold only one `nagy.rust`. `tests/emacs-demo` exercises the
-Emacs part, including its lint gate.
+Emacs part, including its lint gate, and `tests/emacs-pkg-demo` is the same for
+a package whose name ends in `-pkg`.
 
 The harness is a flake of its own, so its commands take the path:
 
