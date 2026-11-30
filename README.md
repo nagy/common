@@ -211,6 +211,17 @@ The wrapper is also what sets `treesit-extra-load-path` from the packages'
 `lib` directories, and that is the only way a grammar becomes visible to a
 batch Emacs.
 
+A suite that drives an external program needs it in `checkInputs`, which are
+native check inputs: they sit on `PATH` during `checkPhase` and in the
+development shell, and the installed package keeps no reference to them. Elisp
+belongs in `buildRequires`; this option is for the CLI and for setup hooks.
+
+```nix
+nagy.emacs = {
+  checkInputs = [ pkgs.git pkgs.writableTmpDirAsHomeHook ];
+};
+```
+
 The package is also `checks.<name>`. `nix flake check` builds every
 `checks.*` but only evaluates `packages.*`, so a package outside `checks`
 would leave the suite unrun in the gate. The check is named after the package

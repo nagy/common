@@ -227,6 +227,38 @@
                 touch $out
               '';
 
+          # Guards `checkInputs': the tool has to reach the ERT phase through
+          # `nativeCheckInputs', so the installed package keeps no reference to
+          # it. The fixture's `greeting-demo-check-input-test.el' is the other
+          # half: it drives git, and no other option puts git on that `PATH'.
+          # `nativeCheckInputs' is not an attribute of the built derivation (the
+          # build uses `__structuredAttrs'), so the input is grepped out of the
+          # `.drv', where a check input appears as the tool's own derivation.
+          checks.emacs-check-inputs = pkgs.runCommand "emacs-check-inputs" { } ''
+            grep -qF -- ${lib.escapeShellArg (toString pkgs.git)} \
+              ${config.packages.greeting-demo.drvPath} \
+              || { echo "checkInputs did not reach the ERT phase" >&2; exit 1; }
+            # A check-only tool must not appear in the package's closure; a
+            # propagated dependency would, so this grep is the split itself.
+            grep -rqF -- ${lib.escapeShellArg (toString pkgs.git)} \
+              ${config.packages.greeting-demo} \
+              && { echo "checkInputs is mentioned in the installed package" >&2; exit 1; }
+            test $? -eq 1
+            touch $out
+          '';
+
+          # Guards the devShell half of `checkInputs': the suite runs ad hoc in
+          # the shell, and only the shell's `PATH' makes that work.
+          checks.emacs-check-inputs-in-shell =
+            pkgs.runCommand "emacs-check-inputs-in-shell"
+              {
+                nativeBuildInputs = config.devShells.emacs.nativeBuildInputs;
+              }
+              ''
+                git --version > /dev/null
+                touch $out
+              '';
+
           # Guards the automatic package check: `nix flake check' builds the
           # checks and only evaluates the packages, so without this entry the
           # fixture's ERT suite would never run in its consumer's gate.
@@ -280,6 +312,9 @@
               pkgs.emacsPackages.dash
               (pkgs.emacsPackages.treesit-grammars.with-grammars (g: [ g.tree-sitter-json ]))
             ];
+            # Only the ERT run needs a CLI, never the package: git is put on the
+            # `PATH' of `checkPhase' and the shell, and nowhere else.
+            checkInputs = [ pkgs.git ];
             # No `meta' on purpose: description, homepage, license,
             # maintainers and version all come from the fixture's header.
           };

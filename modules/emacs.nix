@@ -126,6 +126,21 @@ in
           '';
         };
 
+        checkInputs = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+          example = lib.literalExpression "[ pkgs.git ]";
+          description = ''
+            Packages the ERT run needs on `PATH': a program the suite drives
+            with `call-process', or a setup hook such as
+            `pkgs.writableTmpDirAsHomeHook' for a suite that writes to `HOME'.
+            They are native check inputs, so they exist only while `checkPhase'
+            runs and the installed package names none of them. Elisp
+            dependencies belong in `buildRequires', which also fills the load
+            path.
+          '';
+        };
+
         postPatch = lib.mkOption {
           type = lib.types.lines;
           default = "";
@@ -783,6 +798,10 @@ in
           // lib.optionalAttrs testsEnabled {
             doCheck = true;
             checkPhase = ertPhase (wrapEmacs emacsPackages);
+            # Only `checkPhase' sees these, so the byte-compile above is not
+            # given a program it must not depend on, and the output names none
+            # of them. `buildInputs' would leak them into the package's closure.
+            nativeCheckInputs = cfg.checkInputs;
           }
         )
       ) { };
@@ -833,6 +852,10 @@ in
         # in this shell, so it arrives here rather than in a second
         # `extraPackages' entry that could disagree with the build.
         ++ cfg.buildRequires
+        # The suite runs ad hoc in the shell too, so the tools the checkPhase
+        # gets belong on its `PATH' as well. A setup hook in the list is a no-op
+        # here: it only redirects `HOME' when the real one is not writable.
+        ++ cfg.checkInputs
         # The annotated programs are already in the package's closure through the
         # substituted path. On the shell's PATH they make the documented default
         # work while hacking, instead of a hand-written `extraPackages' entry per
