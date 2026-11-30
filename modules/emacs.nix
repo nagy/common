@@ -176,6 +176,18 @@ in
               subdirectories, so the test tree never ships.
             '';
           };
+
+          byteCompile = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = ''
+              Byte-compile `test/*-test.el` with `byte-compile-error-on-warn`
+              before the ERT run. ERT loads a test file, it does not compile it,
+              so without this a warning-only defect in the suite (an undefined
+              function, a wrong arity, an unused argument) reaches the gate only
+              if the offending line happens to run.
+            '';
+          };
         };
 
         lint = {
@@ -771,6 +783,17 @@ in
         shopt -s failglob
         test_args=$(printf -- "-l %s " test/*-test.el) || { echo 'no tests matched test/*-test.el' >&2; exit 1; }
         shopt -u failglob
+
+        # ERT loads a test file rather than compiling it, so a warning-only
+        # defect in the suite (an undefined function, a wrong arity, an unused
+        # argument) would only fire on the line that runs. `package-initialize'
+        # first, or the compile cannot resolve a declared dependency.
+        ${lib.optionalString cfg.tests.byteCompile ''
+          ${emacs}/bin/emacs -batch -L . -L test \
+            --eval '(package-initialize)' \
+            --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile test/*-test.el
+        ''}
 
         # The dependencies are on `EMACSLOADPATH' as `<pkg>/share/emacs/site-lisp',
         # and a nixpkgs Emacs package keeps its files one level below that, in

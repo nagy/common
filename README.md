@@ -177,6 +177,16 @@ Tests in `test/*-test.el` run under ERT during the package build, and
 `checks.lint` runs package-lint and checkdoc over the package and its tests.
 `packageRequires` takes derivations.
 
+ERT loads a test file, it does not compile it, so a warning-only defect in the
+suite stays invisible. `tests.byteCompile` compiles `test/*-test.el` with
+`byte-compile-error-on-warn` before the run:
+
+```nix
+nagy.emacs = {
+  tests.byteCompile = true;
+};
+```
+
 A package whose own name ends in `-pkg` needs `lint.mainFileCopy`, because
 package-lint reads a main file called `<something>-pkg.el` as an old-style
 `(define-package ...)` descriptor and refuses to lint against it:

@@ -115,6 +115,12 @@ result, because a fixture script keeps its portable `#!/usr/bin/env bash` line
 while a build sandbox has no `/usr/bin/env`. Both belong to the phase: it owns
 turning the source tree into something a batch Emacs can load and spawn.
 
+`tests.byteCompile` is off by default and adds a byte-compile of
+`test/*-test.el` with `byte-compile-error-on-warn` between the test tree
+preparation and the ERT run. It is off because ERT only loads the suite: a
+consumer that never compiles it still passes on every executed line, which is why
+a repo that wants the warning gate asks for it.
+
 `checkInputs` is the other half of the split: a program the ERT run drives, or
 a setup hook such as `writableTmpDirAsHomeHook`, becomes `nativeCheckInputs`, so
 it is on `PATH` for `checkPhase` alone and the output names none of it.
@@ -213,6 +219,7 @@ their shell when it is there.
 - `checks.emacs-override` guards the `.override` surface: an empty override must resolve to the same derivation, an `emacs` override must change it, the ERT runner has to follow it, and the generated program patch must survive it. Only a derivation proves the argument reached `melpaBuild`.
 - `checks.emacs-option` guards the `emacs` option against a nested evaluation: the package's `buildInputs` must name the configured Emacs and the lint gate's wrapped runner must be rebuilt for it. Both assertions are on derivations, and the nested instance is never built.
 - `checks.emacs-build-requires` guards the dependency split: the fixture's optional file byte-compiles against a package that `packageRequires` does not name, and the installed package must not carry it. Without the fixture's `buildRequires` the package build fails on the missing library, so the check cannot go green on an option that stopped reaching `buildInputs`. The install-time compile of its optional file is what proves `buildInputs` carries the list, its test file is what proves the wrapped ERT run resolves it, and `checks.emacs-build-requires-in-shell` proves the devShell does. The fixture's `greeting-demo-treesit-test.el` is the same guard for a grammar, which only a wrapped Emacs can see; its assertion passes no DETAIL argument, because that form returns a non-nil reason list when the grammar is missing and would pass regardless.
+- `checks.emacs-byte-compile-tests` guards `tests.byteCompile`: the fixture's suite is compiled with warnings as errors inside the package build, and the grep proves the compile step belongs to the phase. `nix flake check` builds the package, so the fixture is the gate itself; the grep is what fails when the option stops reaching `checkPhase`.
 - `checks.emacs-check-inputs` guards `checkInputs`: the option has to reach the derivation as `nativeCheckInputs`, and the tool must stay out of the installed package's closure. Its fixture test drives git under ERT, which fails without the option, so the guard does not restate the fixture; `checks.emacs-check-inputs-in-shell` proves the development shell carries it too.
 - `greeting-demo-script-test.el` is the guard for the shebang patch: the fixture's `hello-script` carries `#!/usr/bin/env bash` and a `[[`, so the ERT run fails in the sandbox without `patchShebangs` in the phase and passes with it. Keep both halves; the script alone proves nothing and the test alone proves nothing.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.

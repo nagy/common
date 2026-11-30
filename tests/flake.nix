@@ -279,6 +279,17 @@
             touch $out
           '';
 
+          # Guards `tests.byteCompile': `nix flake check' builds the package, so
+          # the fixture's suite is already compiled in the gate; the grep proves
+          # the compile step is the phase's, not the fixture's own. Without the
+          # option the phase would load the tests only and stay green through a
+          # warning-only defect.
+          checks.emacs-byte-compile-tests = pkgs.runCommand "emacs-byte-compile-tests" { } ''
+            grep -qF -- 'batch-byte-compile test/*-test.el' ${config.packages.greeting-demo.drvPath} \
+              || { echo "tests.byteCompile did not reach the ERT phase" >&2; exit 1; }
+            touch $out
+          '';
+
           # Guards the devShell half of `checkInputs': the suite runs ad hoc in
           # the shell, and only the shell's `PATH' makes that work.
           checks.emacs-check-inputs-in-shell =
@@ -347,6 +358,9 @@
             # Only the ERT run needs a CLI, never the package: git is put on the
             # `PATH' of `checkPhase' and the shell, and nowhere else.
             checkInputs = [ pkgs.git ];
+            # The suite is compiled with warnings as errors before ERT runs it,
+            # so the fixture covers the option's whole path.
+            tests.byteCompile = true;
             # No `meta' on purpose: description, homepage, license,
             # maintainers and version all come from the fixture's header.
           };
