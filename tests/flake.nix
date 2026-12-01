@@ -90,6 +90,26 @@
               };
           };
 
+          # A package that declares a runtime dependency, which `greeting-demo'
+          # keeps out on purpose so the `buildRequires' leak check has something
+          # to prove. The dev-shell half of `packageRequires' needs its own
+          # instance: a perSystem holds only one `nagy.emacs'.
+          shellDemo = flake-parts.lib.mkFlake { inherit inputs; } {
+            imports = [ ../modules/emacs.nix ];
+            systems = [ system ];
+
+            perSystem =
+              { pkgs, ... }:
+              {
+                nagy.emacs = {
+                  enable = true;
+                  src = ./emacs-shell-demo;
+                  name = "shell-demo";
+                  packageRequires = [ pkgs.emacsPackages.magit-section ];
+                };
+              };
+          };
+
           # A fixture whose secondary file carries the marker in no accepted shape.
           # The two instances below differ in that file alone, so one failing and
           # the other evaluating cannot be the fixture's own shape.
@@ -303,6 +323,24 @@
                 emacs -batch \
                   --eval '(package-initialize)' \
                   --eval '(require (quote dash))'
+                touch $out
+              '';
+
+          # Guards the devShell half of `packageRequires': the shell is what a
+          # human loads the package's own runtime dependencies in, and
+          # `nix flake check' only evaluates a devShell, so the check builds its
+          # inputs and requires the declared dependency through Emacs. Without
+          # `packageRequires' in the wrapper this is the one Emacs in the repo
+          # that cannot see them.
+          checks.emacs-package-requires-in-shell =
+            pkgs.runCommand "emacs-package-requires-in-shell"
+              {
+                nativeBuildInputs = shellDemo.devShells.${system}.emacs.nativeBuildInputs;
+              }
+              ''
+                emacs -batch \
+                  --eval '(package-initialize)' \
+                  --eval '(require (quote magit-section))'
                 touch $out
               '';
 

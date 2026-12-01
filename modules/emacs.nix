@@ -567,17 +567,24 @@ in
         mainFileArg:
         cfg.lint.prefixes ++ lib.optional (mainFileArg == mainFileCopyPath) (lib.escapeRegex cfg.name);
 
-      # One wrapper carries the `buildRequires' packages into every Emacs that
-      # runs the package rather than builds it: a plain Emacs cannot see them,
-      # because a package installed by `elpa' sits in `elpa/<pkg>-<version>', and
-      # a tree-sitter grammar is only found through `treesit-extra-load-path',
-      # which the wrapper's `site-start.el' fills from the packages' `lib'
-      # directories. The compile keeps `melpaBuild''s own Emacs: a wrapper
-      # carries no setup hook, so passing one there would drop `EMACSLOADPATH'
-      # altogether, and it carries no `withNativeCompilation', so the native
-      # compile would silently stop.
+      # One wrapper carries the `packageRequires' and `buildRequires' packages
+      # into every Emacs that runs the package rather than builds it: a plain
+      # Emacs cannot see them, because a package installed by `elpa' sits in
+      # `elpa/<pkg>-<version>', and a tree-sitter grammar is only found through
+      # `treesit-extra-load-path', which the wrapper's `site-start.el' fills from
+      # the packages' `lib' directories. The compile keeps `melpaBuild''s own
+      # Emacs: a wrapper carries no setup hook, so passing one there would drop
+      # `EMACSLOADPATH' altogether, and it carries no `withNativeCompilation', so
+      # the native compile would silently stop.
+      #
+      # `packageRequires' belongs here for the devShell's sake: a human hacks on
+      # the package together with the dependencies it declares, and without them
+      # the shell is the one Emacs in the repo that cannot `require' the
+      # package's own runtime dependencies. `checks.emacs-package-requires-in-shell'
+      # in tests/flake.nix holds that half.
       wrapEmacs =
-        emacsPackages: emacsPackages.emacsWithPackages (p: cfg.buildRequires ++ [ p.package-lint ]);
+        emacsPackages:
+        emacsPackages.emacsWithPackages (p: cfg.packageRequires ++ cfg.buildRequires ++ [ p.package-lint ]);
 
       # The lint gate and the devShell are separate derivations built from the
       # option tree, so they take the option's Emacs. The ERT run is part of the
