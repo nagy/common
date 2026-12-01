@@ -23,6 +23,7 @@ is for the person editing the modules.
 - `tests/rust-workspace/` — two-member workspace fixture, exercised in a nested evaluation.
 - `tests/emacs-demo/` — Emacs fixture with a test suite and the package-lint/checkdoc gate.
 - `tests/emacs-pkg-demo/` — Emacs fixture whose name ends in `-pkg`, for `lint.mainFileCopy`.
+- `tests/emacs-shell-demo/` — Emacs fixture that declares a runtime dependency, for the dev-shell side of `packageRequires`.
 - `tests/emacs-bad-annotation/` — Emacs fixture with a marker line in no accepted shape, for `checks.emacs-malformed-annotation`.
 
 ## Build and test
@@ -156,7 +157,10 @@ unloadable in the test run, so a test that loads the package under test fails
 on `Cannot open load file` while the build stays green. `wrapEmacs` is what a
 plain Emacs cannot do: its `emacsWithPackages` sets `treesit-extra-load-path`
 from the packages' `lib` directories, which is the only way a tree-sitter
-grammar becomes visible to a batch run.
+grammar becomes visible to a batch run. It carries `packageRequires` as well as
+`buildRequires`, so the shell a human hacks in can `require` the dependencies
+the package itself declares; `checks.emacs-package-requires-in-shell` holds that
+half, because `nix flake check` evaluates a devShell but never builds it.
 
 `wrapEmacs` is applied twice on purpose. The lint gate and the devShell are
 separate derivations built from the option tree, so they wrap `cfg.emacs`. The
