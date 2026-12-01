@@ -23,6 +23,7 @@ is for the person editing the modules.
 - `tests/rust-workspace/` — two-member workspace fixture, exercised in a nested evaluation.
 - `tests/emacs-demo/` — Emacs fixture with a test suite and the package-lint/checkdoc gate.
 - `tests/emacs-pkg-demo/` — Emacs fixture whose name ends in `-pkg`, for `lint.mainFileCopy`.
+- `tests/emacs-bad-annotation/` — Emacs fixture with a marker line in no accepted shape, for `checks.emacs-malformed-annotation`.
 
 ## Build and test
 
@@ -95,6 +96,13 @@ cut out of the source itself, so a
 defcustom and its flake-side pin cannot disagree. An annotated program also
 joins `devShell`'s inputs, which is why no consumer needs an `extraPackages`
 entry for the program its defcustom defaults to.
+
+The scan behind those annotations is the part's only work that grows with the
+repository, so it has two shapes. A file whose text holds no marker is one
+literal split of that text and nothing more; the walk over lines, with a regex
+per line, only runs for a file that does mention the marker. Inside the walk the
+malformed-line test is a `builtins.match` rather than a `lib.hasInfix`, because
+the latter builds a regex per call and this runs on every line of the file.
 
 It owns the dependency split. `packageRequires` becomes `melpaBuild`'s
 `propagatedBuildInputs` and `propagatedUserEnvPkgs`, so everything listed there
@@ -192,6 +200,7 @@ their shell when it is there.
 - Keep the generated substitution on `--replace-fail`, and keep its `test -x`. A plain in-place edit that silently stops matching, or a binary name that `lib.getExe` concatenated without checking, ships a package which finds the program only if `$PATH` has it.
 - Match the annotation marker, not only the exact prefix, and tolerate leading whitespace and extra semicolons while doing it. A line carrying `NIX-EMACS-PROGRAM` in any other shape is an error, because an annotation that drops out of the scan is the one mistake that would leave the gate green.
 - Split a source file once and walk the result; never reach a line through `lib.elemAt (lib.splitString "\n" text) i`. That form re-splits the whole file per line, so a 5 000-line test file costs minutes of evaluation before the scan finds its single annotation.
+- Keep the annotation scan gated on one whole-file `lib.splitString` of the marker, and keep the malformed-line test inside the walk on `builtins.match`. Without the gate every `.el` file pays a regex per line, which measured 15 % of a 20 000-line repository's evaluation; with `lib.hasInfix` per line instead of `builtins.match`, an annotated file pays four times as much again.
 - Keep the annotation next to the defcustom it pins. The default is cut out of the source text, so the extractor only accepts `(defcustom <name> "..."`; a form it cannot read is an evaluation error, which is intended, and keeping the two together is what makes that error easy to fix.
 - Keep the workspace fixture in its nested `mkFlake` evaluation in `tests/flake.nix`. One `perSystem` can hold only one `nagy.rust`.
 - Keep the `checks.rust-shell` and `checks.emacs-shell` entries. `nix flake check` evaluates a devShell without building it, so a shell that breaks at build time would leave the gate green.
@@ -213,6 +222,7 @@ their shell when it is there.
 - The harness is the whole suite. A module change is correct when `nix flake check ./tests` passes, so a fix needs a fixture or a check that fails without it.
 - Name a regression check after the defect it guards, as `checks.rust-workspace-version` does.
 - `checks.emacs-program-patch` reads the built package and fails when the annotation did not reach it. Keep it: the substitution is generated, so only a built artifact proves the pattern still matches.
+- `checks.emacs-malformed-annotation` guards the other direction of the same scan: a line carrying the marker in no accepted shape has to stop evaluation. It evaluates the fixture twice, once with the offending file filtered out and once with it in place, because `tryEval` cannot say why evaluation failed; without the control a broken fixture would pass the check on any defect. Keep both halves.
 - `checks.emacs-package-check` asserts that the package is in `checks`. `nix flake check` builds the checks and only evaluates the packages, so a part that stopped claiming it would leave every consumer's ERT run out of the gate while the gate stayed green.
 - `checks.emacs-meta-from-header` and `checks.emacs-program-in-shell` guard the two directions of the same idea: metadata read out of the file, and a program written back into the shell. Both assert on a derivation, not on an option.
 - `tests/emacs-demo` is the lint gate's fixture. `tests/emacs-pkg-demo` is the guard for `lint.mainFileCopy`: package-lint reads a `-pkg.el` main file as an old-style descriptor, so its gate only builds when the copied main file is what the test pass names.

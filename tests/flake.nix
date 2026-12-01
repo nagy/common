@@ -90,6 +90,36 @@
               };
           };
 
+          # A fixture whose secondary file carries the marker in no accepted shape.
+          # The two instances below differ in that file alone, so one failing and
+          # the other evaluating cannot be the fixture's own shape.
+          annotationFixture =
+            src:
+            flake-parts.lib.mkFlake { inherit inputs; } {
+              imports = [ ../modules/emacs.nix ];
+              systems = [ system ];
+
+              perSystem =
+                { ... }:
+                {
+                  nagy.emacs = {
+                    enable = true;
+                    inherit src;
+                    name = "bad-annotation";
+                  };
+                };
+            };
+
+          malformedAnnotations = annotationFixture ./emacs-bad-annotation;
+
+          controlAnnotations = annotationFixture (
+            lib.cleanSourceWith {
+              src = ./emacs-bad-annotation;
+              # The main file alone: the control has to evaluate.
+              filter = path: type: !(lib.hasSuffix "bad-annotation-extra.el" (toString path));
+            }
+          );
+
           workspace = flake-parts.lib.mkFlake { inherit inputs; } {
             imports = [ ../modules/rust.nix ];
             systems = [ system ];
@@ -159,6 +189,23 @@
             grep -rqF -- '${lib.getExe pkgs.hello}' ${config.packages.greeting-demo}
             touch $out
           '';
+
+          # Guards the annotation scan against the one mistake that leaves the
+          # gate green: a line carrying the marker that the scan walks past. The
+          # same fixture has to evaluate with the offending file filtered out and
+          # to stop evaluating with it in place, so neither half passes on an
+          # unrelated error. `tryEval' is the only way a check sees an evaluation
+          # failure at all.
+          checks.emacs-malformed-annotation =
+            assert lib.assertMsg
+              ((builtins.tryEval controlAnnotations.packages.${system}.bad-annotation.drvPath).success)
+              "the fixture does not evaluate without its malformed file, so this check would pass on any defect";
+            assert lib.assertMsg (
+              !(builtins.tryEval malformedAnnotations.packages.${system}.bad-annotation.drvPath).success
+            ) "a marker line in no accepted shape evaluated anyway, so an annotation can drop out of the scan";
+            pkgs.runCommand "emacs-malformed-annotation" { } ''
+              touch $out
+            '';
 
           # Guards `lint.mainFileCopy': package-lint reads a `-pkg.el' main file as
           # an old-style descriptor, so the fixture's lint gate only builds when the

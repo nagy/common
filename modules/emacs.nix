@@ -610,47 +610,59 @@ in
 
       programAnnotations = lib.concatMap (
         file:
-        # Split once and walk the result.  Splitting the whole text per line
-        # makes the scan quadratic in the file length, which turns a 5 000-line
-        # test file into minutes of evaluation.  `concatLists` flattens the one
-        # list each line answers, so the outer `concatMap` still sees annotations.
-        lib.concatLists (
-          lib.imap0 (
-            index: line:
-            let
-              where = "${file.rel}:${toString (index + 1)}";
-              rest = builtins.match annotationPattern line;
-              # `lib.trim' also drops the `\r' of a CRLF checkout, which would
-              # otherwise end up inside the last field and produce an error that
-              # names a package which does exist.
-              fields =
-                if rest == null then
-                  [ ]
+        # A file that never mentions the marker is one literal split of its text,
+        # not a walk of every line: `lib.hasInfix` builds a regex per call and
+        # `builtins.match` compiles one per line, so the walk alone was 15% of a
+        # 20 000-line repository's evaluation.  This test splits no line either
+        # way, because it answers on the whole text.
+        if lib.length (lib.splitString annotationMarker file.text) < 2 then
+          [ ]
+        else
+          # Split once and walk the result.  Splitting the whole text per line
+          # makes the scan quadratic in the file length, which turns a 5 000-line
+          # test file into minutes of evaluation.  `concatLists` flattens the one
+          # list each line answers, so the outer `concatMap` still sees annotations.
+          lib.concatLists (
+            lib.imap0 (
+              index: line:
+              let
+                where = "${file.rel}:${toString (index + 1)}";
+                rest = builtins.match annotationPattern line;
+                # `lib.trim' also drops the `\r' of a CRLF checkout, which would
+                # otherwise end up inside the last field and produce an error that
+                # names a package which does exist.
+                fields =
+                  if rest == null then
+                    [ ]
+                  else
+                    lib.filter (field: field != "") (
+                      lib.splitString " " (builtins.replaceStrings [ "\t" ] [ " " ] (lib.trim (lib.head rest)))
+                    );
+                count = lib.length fields;
+              in
+              if rest == null then
+                # `builtins.match` rather than `lib.hasInfix`: the latter builds a
+                # regex per call, which measures four times the cost of one match,
+                # and this runs on every line of a file that does carry the marker.
+                # The marker is a plain word, so interpolating it needs no escaping.
+                if builtins.match ".*${annotationMarker}.*" line != null then
+                  throw "${where}: an annotation must read exactly `;; NIX-EMACS-PROGRAM: <defcustom> <nixpkgs attribute> [<binary>]', got `${lib.trim line}'"
                 else
-                  lib.filter (field: field != "") (
-                    lib.splitString " " (builtins.replaceStrings [ "\t" ] [ " " ] (lib.trim (lib.head rest)))
-                  );
-              count = lib.length fields;
-            in
-            if rest == null then
-              if lib.hasInfix annotationMarker line then
-                throw "${where}: an annotation must read exactly `;; NIX-EMACS-PROGRAM: <defcustom> <nixpkgs attribute> [<binary>]', got `${lib.trim line}'"
+                  [ ]
+              else if count != 2 && count != 3 then
+                throw "${where}: expected a defcustom, a nixpkgs attribute and optionally a binary after `;; NIX-EMACS-PROGRAM:', got `${lib.trim line}'"
               else
-                [ ]
-            else if count != 2 && count != 3 then
-              throw "${where}: expected a defcustom, a nixpkgs attribute and optionally a binary after `;; NIX-EMACS-PROGRAM:', got `${lib.trim line}'"
-            else
-              [
-                {
-                  inherit (file) rel text;
-                  inherit where;
-                  symbol = lib.elemAt fields 0;
-                  package = lib.elemAt fields 1;
-                  binary = if count == 3 then lib.elemAt fields 2 else null;
-                }
-              ]
-          ) (lib.splitString "\n" file.text)
-        )
+                [
+                  {
+                    inherit (file) rel text;
+                    inherit where;
+                    symbol = lib.elemAt fields 0;
+                    package = lib.elemAt fields 1;
+                    binary = if count == 3 then lib.elemAt fields 2 else null;
+                  }
+                ]
+            ) (lib.splitString "\n" file.text)
+          )
       ) elispFiles;
 
       # The package an annotation names, looked up once: the patch below needs
