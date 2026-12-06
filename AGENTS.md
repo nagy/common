@@ -14,7 +14,7 @@ is for the person editing the modules.
 ## Layout
 
 - `flake.nix` — the published flake. Exports `flakeModules.{default,rust,emacs,treefmt}` and declares no inputs.
-- `modules/rust.nix` — `perSystem.nagy.rust`: crane packages, docs, tests, clippy, doctests, apps and devShell.
+- `modules/rust.nix` — `perSystem.nagy.rust`: crane packages, docs, tests, clippy, doctests, apps and devShell, plus the `workspace-members` guard.
 - `modules/emacs.nix` — `perSystem.nagy.emacs`: `melpaBuild` package, ERT in `checkPhase`, `checks.<name>` and `checks.lint`, devShell.
 - `modules/treefmt.nix` — the formatter settings: nixfmt, rustfmt with its option string, taplo.
 - `modules/default.nix` — imports the Rust and the Emacs part and owns nothing else.
@@ -48,6 +48,20 @@ package, a `-doc` package and its checks.
 derivation, package, docs, tests, clippy and doctests all consume that same
 attribute set, and every per-target difference (the `-p <member>` argument, the
 inherited version) is resolved before it is called.
+
+`checks.workspace-members` is the part's only check about the flake rather than
+about a member. `members` is hand-written because the per-member derivations are
+keyed at evaluation time, and the workspace's real member set is a question only
+cargo can answer, in a build. The guard therefore compares the option's keys
+against `cargo metadata --no-deps` run in the already filtered `src`. Names, not
+paths, because the keys are what becomes `-p`: a key holding a directory name
+builds nothing and leaves the real package out of the gate. `--no-deps` keeps
+the run offline and lockfile-free, and the filtered source makes a member the
+cargo filter dropped fail here instead of building half a workspace. The
+mismatch is a failing build, not an evaluation error: evaluation knows only the
+expected set, and auto-detecting the members from the root manifest would mean
+reimplementing cargo's globs and its implicit path-dependency members in Nix,
+where being wrong is silent.
 
 ### emacs.nix
 
@@ -189,6 +203,7 @@ their shell when it is there.
 - Do not move the treefmt settings into `rust.nix` or `emacs.nix`. Whether `options.treefmt` exists evaluates before a perSystem module builds its key structure, and the read recurses.
 - Feed every derivation of one target the identical `commonArgs`. Cargo fingerprints dependencies per invocation, so one differing argument silently recompiles the dependency graph inside every package and check.
 - Give every workspace member its own dependency derivation. One shared derivation compiles the whole graph once per member.
+- Key `members` by cargo package name, and keep `checks.workspace-members` in the gate. The keys are the `-p` argument of every member derivation, so a key that is a directory name builds nothing while the real package drops out of the gate; the guard is what turns that silent drift into a failing build.
 - Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
 - Never silence a byte-compile warning of the package under build. `turnCompilationWarningToError` stays on; only a noisy third-party package may be silenced.
 - Never hand-write a `substituteInPlace` for a `defcustom` holding a program name. Put `;; NIX-EMACS-PROGRAM: <defcustom> <pkgs attribute> [<binary>]` next to the defcustom, so the default string exists once and the flake stays free of the pattern.
@@ -239,3 +254,4 @@ their shell when it is there.
 - `greeting-demo-script-test.el` is the guard for the shebang patch: the fixture's `hello-script` carries `#!/usr/bin/env bash` and a `[[`, so the ERT run fails in the sandbox without `patchShebangs` in the phase and passes with it. Keep both halves; the script alone proves nothing and the test alone proves nothing.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.
+- `checks.rust-workspace-members` guards the `workspace-members` guard: the names it compares against cargo come from its `wanted` file, and a second nested evaluation with a member missing from the list has to change that file. The failing direction itself cannot be built here — a failing derivation cannot be an input of a passing check — so the guard's own comparison is exercised by hand (`members` with a member dropped, `nix build .#checks.<system>.workspace-members`, expect the diff in the log).

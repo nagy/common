@@ -159,6 +159,28 @@
                 };
               };
           };
+
+          # The same workspace with a member missing from the list: the shape
+          # `checks.workspace-members' exists to catch. It is only evaluated,
+          # because the guard it produces is meant to fail.
+          driftWorkspace = flake-parts.lib.mkFlake { inherit inputs; } {
+            imports = [ ../modules/rust.nix ];
+            systems = [ system ];
+
+            perSystem =
+              { pkgs, ... }:
+              {
+                nagy.rust = {
+                  enable = true;
+                  src = ./rust-workspace;
+                  craneLib = crane.mkLib pkgs;
+                  members = {
+                    ws-cli = ./rust-workspace/crates/ws-cli/Cargo.toml;
+                  };
+                  primary = "ws-cli";
+                };
+              };
+          };
         in
         {
           nagy.rust = {
@@ -192,6 +214,24 @@
             test "${workspace.packages.${system}.ws-core.version}" = "0.1.0"
             touch $out
           '';
+
+          # Guards `checks.workspace-members': the list of names the guard
+          # compares against cargo has to be the member set, read back from the
+          # derivation that does the comparing. The failing direction cannot be
+          # built here (a failing derivation cannot be an input of a passing
+          # check), so the assertions are the input list, the drift fixture that
+          # must change it, and the linkFarm above that builds the guard.
+          checks.rust-workspace-members =
+            assert lib.assertMsg (
+              driftWorkspace.checks.${system}.workspace-members.wanted
+              != workspace.checks.${system}.workspace-members.wanted
+            ) "a member list missing a member left the guard's expected names unchanged";
+            pkgs.runCommand "rust-workspace-members" { } ''
+              grep -qx ws-core ${workspace.checks.${system}.workspace-members.wanted}
+              grep -qx ws-cli ${workspace.checks.${system}.workspace-members.wanted}
+              test -e ${workspace.checks.${system}.workspace-members}
+              touch $out
+            '';
 
           # `nix flake check` evaluates devShells but never builds them, so a
           # shell broken at build time would leave the checks green.

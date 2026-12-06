@@ -99,6 +99,14 @@ nagy.rust = {
 };
 ```
 
+The keys are cargo package names, not directory names: each one becomes the
+`-p <member>` of its derivations. The list stays hand-written, because the
+per-member derivations have to be keyed before a build exists, so
+`checks.workspace-members` compares it against the workspace `cargo metadata`
+reports and fails the build when the two sets differ. Adding a crate to the
+workspace without adding it here is a red gate naming the crate, not a member
+whose tests and docs quietly stay out of it.
+
 Native bindings go through the same data as before:
 
 ```nix

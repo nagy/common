@@ -18,7 +18,9 @@
 #   };
 #
 # Everything the flake itself used to spell out (packages, apps, checks,
-# devShell, formatter settings) is derived from that.
+# devShell, formatter settings) is derived from that. A workspace also gets
+# `checks.workspace-members`, the one check that is about the flake rather
+# than about a member.
 { lib, flake-parts-lib, ... }:
 {
   options.perSystem = flake-parts-lib.mkPerSystemOption (
@@ -74,6 +76,12 @@
             packages, checks and docs, because cargo fingerprints dependencies
             per invocation: one shared dependency derivation would silently
             recompile the whole graph inside every package.
+
+            The keys are what becomes `-p <member>`, so they must be cargo
+            package names, not directory names. `checks.workspace-members`
+            compares them against the workspace cargo reports and fails the
+            build when the two sets differ, which is how a member added to the
+            workspace anywhere gains its tests, clippy run and docs.
           '';
         };
 
@@ -377,6 +385,48 @@
           nagy.rust.primary: no buildable package named "${primaryName}"
         '');
 
+      # `members' is a hand-written list and cargo keeps its own idea of the
+      # workspace, so a member the list misses loses its tests, clippy run and
+      # docs from the gate without any evaluation failing. The two sets are
+      # compared in a build, the only place cargo can answer. Names only: the
+      # attribute keys are what becomes `-p <member>'.
+      membersCheck =
+        let
+          # Sorted here so the diff below reports only real differences.
+          wanted = pkgs.writeText "workspace-members-wanted" (
+            lib.concatMapStrings (name: "${name}\n") (lib.sort (a: b: a < b) (lib.attrNames cfg.members))
+          );
+        in
+        pkgs.runCommand "workspace-members"
+          {
+            nativeBuildInputs = [
+              pkgs.cargo
+              pkgs.jq
+              # A sandbox home is `/homeless-shelter', which cargo would try to
+              # write its config into. The hook points `HOME' at `$TMPDIR'.
+              pkgs.writableTmpDirAsHomeHook
+            ];
+            # The filtered source, so this reads exactly the manifests the builds
+            # get; a member the filter dropped fails here instead of building
+            # half a workspace.
+            inherit src;
+            inherit wanted;
+          }
+          ''
+            cargo metadata --no-deps --offline --format-version 1 \
+              --manifest-path $src/Cargo.toml > $TMPDIR/metadata.json
+            jq -r '.packages[].name' $TMPDIR/metadata.json | sort -u > $TMPDIR/found
+            if ! diff -u $wanted $TMPDIR/found; then
+              echo "" >&2
+              echo "nagy.rust.members does not match the workspace cargo reports:" >&2
+              echo "  '-' is listed by the flake but is no workspace member," >&2
+              echo "  '+' is a workspace member the flake does not list, so its tests," >&2
+              echo "      clippy run and docs would stay out of the gate." >&2
+              exit 1
+            fi
+            touch $out
+          '';
+
       # Single-crate repositories keep the plain check names the house style
       # uses; workspaces prefix them per member so they cannot collide, and a
       # workspace gets no `checks.default` because picking one member would
@@ -416,25 +466,31 @@
         default = lib.mkDefault primary.package;
       };
 
-      checks = lib.listToAttrs (
-        lib.concatMap (
-          t:
-          [
-            {
-              name = testsCheckName t;
-              value = t.tests;
+      checks =
+        lib.listToAttrs (
+          lib.concatMap (
+            t:
+            [
+              {
+                name = testsCheckName t;
+                value = t.tests;
+              }
+              {
+                name = checkName t "clippy";
+                value = t.clippy;
+              }
+            ]
+            ++ lib.optional t.runDoctests {
+              name = checkName t "doctests";
+              value = t.doctests;
             }
-            {
-              name = checkName t "clippy";
-              value = t.clippy;
-            }
-          ]
-          ++ lib.optional t.runDoctests {
-            name = checkName t "doctests";
-            value = t.doctests;
-          }
-        ) built
-      );
+          ) built
+        )
+        // lib.optionalAttrs (cfg.members != { }) {
+          # Only a workspace can drift from its list, so only a workspace
+          # carries the guard.
+          workspace-members = membersCheck;
+        };
 
       apps = lib.mkIf cfg.app {
         default = {
