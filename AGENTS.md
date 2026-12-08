@@ -49,6 +49,12 @@ derivation, package, docs, tests, clippy and doctests all consume that same
 attribute set, and every per-target difference (the `-p <member>` argument, the
 inherited version) is resolved before it is called.
 
+`postInstall` is threaded into `buildPackage` alone, because the package is the
+only output that installs a binary: the doc tree, the tests and clippy have
+nothing to finish, so an install hook there would only add a phase that does
+nothing. Tools the snippet needs travel in `nativeBuildInputs`, which the
+dependency derivation gets too.
+
 `checks.workspace-members` is the part's only check about the flake rather than
 about a member. `members` is hand-written because the per-member derivations are
 keyed at evaluation time, and the workspace's real member set is a question only

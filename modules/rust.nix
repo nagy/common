@@ -124,6 +124,22 @@
           '';
         };
 
+        postInstall = lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+          example = "installShellCompletion --cmd foo --bash <($out/bin/foo complete bash)";
+          description = ''
+            Shell snippet for `buildPackage`'s `postInstall`, run once cargo has
+            installed the binary into `$out`. Assets that are not part of `cargo
+            install` belong here: shell completions, man pages, icons. A
+            completion script may therefore call the installed program back.
+
+            Only the package runs it. `-doc`, the tests and clippy install
+            nothing, so they ignore it. Tools the snippet needs go in
+            `nativeBuildInputs`.
+          '';
+        };
+
         linkRunpath = lib.mkOption {
           type = lib.types.bool;
           default = false;
@@ -285,6 +301,7 @@
             args
             // {
               inherit cargoArtifacts;
+              inherit (cfg) postInstall;
             }
             // lib.optionalAttrs cfg.linkRunpath {
               # autoPatchelfHook runs after the RUNPATH shrink, so the appended

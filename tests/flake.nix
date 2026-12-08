@@ -192,6 +192,13 @@
             # Guards the devShell env merge: mkShell refuses an `env` attribute
             # that is also passed as a derivation argument.
             env.LD_LIBRARY_PATH = "";
+            # Guards the install hook: only the package runs it, so the file it
+            # writes is the one place a completion script generated from the
+            # installed binary can end up.
+            postInstall = ''
+              mkdir -p $out/share/rust-simple
+              echo post-install > $out/share/rust-simple/hook
+            '';
           };
 
           # Both parts claim `devShells.default` as an `mkDefault`, which is an
@@ -232,6 +239,14 @@
               test -e ${workspace.checks.${system}.workspace-members}
               touch $out
             '';
+
+          # Guards `postInstall': the package installs the hook's output, and
+          # the doc tree, which installs nothing, has to stay untouched by it.
+          checks.rust-post-install = pkgs.runCommand "rust-post-install" { } ''
+            grep -qx post-install ${config.packages.rust-simple}/share/rust-simple/hook
+            test ! -e ${config.packages.rust-simple-doc}/share/rust-simple/hook
+            touch $out
+          '';
 
           # `nix flake check` evaluates devShells but never builds them, so a
           # shell broken at build time would leave the checks green.

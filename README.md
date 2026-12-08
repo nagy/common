@@ -121,6 +121,22 @@ nagy.rust = {
 `pname`, `version` and the package description are read from the manifest by
 crane. The flake never restates them.
 
+Assets that cargo does not install, shell completions above all, go in
+`postInstall`. It runs after the binary is in `$out`, so a completion script can
+call the installed program back for its own definitions, and the tools it needs
+belong in `nativeBuildInputs`:
+
+```nix
+nagy.rust = {
+  nativeBuildInputs = [ pkgs.installShellFiles ];
+  postInstall = ''
+    installShellCompletion --cmd my-app \
+      --bash <($out/bin/my-app complete bash) \
+      --zsh <($out/bin/my-app complete zsh)
+  '';
+};
+```
+
 ## Emacs
 
 ```nix
