@@ -33,7 +33,12 @@ let
 in
 {
   options.perSystem = flake-parts-lib.mkPerSystemOption (
-    { lib, pkgs, ... }:
+    {
+      lib,
+      pkgs,
+      config,
+      ...
+    }:
     {
       options.nagy.emacs = {
         enable = lib.mkEnableOption "the house Emacs Lisp package build (melpaBuild)";
@@ -74,6 +79,21 @@ in
           description = ''
             Package name. Must match the `;;; <name>.el ---` header and the
             file name, or `require` breaks after installation.
+          '';
+        };
+
+        attributeName = lib.mkOption {
+          type = lib.types.str;
+          default = config.nagy.emacs.name;
+          defaultText = lib.literalExpression "config.nagy.emacs.name";
+          example = "my-package-emacs";
+          description = ''
+            Flake attribute the package and its ERT check land under:
+            `packages.<attributeName>` and `checks.<attributeName>`. Defaults to
+            `name`, which is right until another part of the same flake claims
+            the same attribute, e.g. a crane member whose crate carries the
+            package's name. Only the attribute moves: the MELPA name, the main
+            file and the header stay `name`.
           '';
         };
 
@@ -987,7 +1007,7 @@ in
     in
     lib.mkIf cfg.enable {
       packages = {
-        ${cfg.name} = package;
+        ${cfg.attributeName} = package;
         default = lib.mkDefault package;
       };
 
@@ -997,7 +1017,7 @@ in
         # of the gate. The check carries the package's name, not `default': the
         # Rust part claims `checks.default', and an `mkDefault' that lost to it
         # would drop the suite from a flake that enables both parts.
-        ${cfg.name} = package;
+        ${cfg.attributeName} = package;
       }
       // lib.optionalAttrs cfg.lint.enable {
         lint = lintCheck;

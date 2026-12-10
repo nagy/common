@@ -15,7 +15,7 @@ is for the person editing the modules.
 
 - `flake.nix` — the published flake. Exports `flakeModules.{default,rust,emacs,treefmt}` and declares no inputs.
 - `modules/rust.nix` — `perSystem.nagy.rust`: crane packages, docs, tests, clippy, doctests, apps and devShell, plus the `workspace-members` guard.
-- `modules/emacs.nix` — `perSystem.nagy.emacs`: `melpaBuild` package, ERT in `checkPhase`, `checks.<name>` and `checks.lint`, devShell.
+- `modules/emacs.nix` — `perSystem.nagy.emacs`: `melpaBuild` package, ERT in `checkPhase`, `checks.<attributeName>` and `checks.lint`, devShell.
 - `modules/treefmt.nix` — the formatter settings: nixfmt, rustfmt with its option string, taplo.
 - `modules/default.nix` — imports the Rust and the Emacs part and owns nothing else.
 - `tests/flake.nix` — the harness that applies the parts to the fixtures; the only place the test-only inputs live.
@@ -24,6 +24,7 @@ is for the person editing the modules.
 - `tests/emacs-demo/` — Emacs fixture with a test suite and the package-lint/checkdoc gate.
 - `tests/emacs-pkg-demo/` — Emacs fixture whose name ends in `-pkg`, for `lint.mainFileCopy`.
 - `tests/emacs-shell-demo/` — Emacs fixture that declares a runtime dependency, for the dev-shell side of `packageRequires`.
+- `tests/emacs-clash-demo/` — Emacs fixture named after the Rust fixture crate, for `attributeName`.
 - `tests/emacs-bad-annotation/` — Emacs fixture with a marker line in no accepted shape, for `checks.emacs-malformed-annotation`.
 
 ## Build and test
@@ -72,11 +73,18 @@ where being wrong is silent.
 ### emacs.nix
 
 Owns `nagy.emacs`, the `melpaBuild` call, the ERT `checkPhase` that globs
-`test/*-test.el`, `checks.<name>` (the package itself, so the ERT run is in the
-gate), `checks.lint` (package-lint and checkdoc over the package and
+`test/*-test.el`, `checks.<attributeName>` (the package itself, so the ERT run
+is in the gate), `checks.lint` (package-lint and checkdoc over the package and
 its tests) and the Emacs devShell. The unstable version suffix needs the
 consumer's commit date, which is read once at the top of the file from
 top-level module arguments.
+
+`name` is the MELPA package; `attributeName` is the flake attribute the package
+and its check are published under, defaulting to `name`. The split exists
+because one attribute takes one plain definition: a flake whose crane member is
+called like the Elisp package would otherwise stop evaluating. Only the
+attribute moves — `name` still drives the main file, the header, the `pname`
+and the lint prefixes — so code reading either one must not conflate them.
 
 Underneath all of that the `melpaBuild` call is a `lib.makeOverridable`
 result. Its arguments are the Emacs, that Emacs's package set and `melpaBuild`,

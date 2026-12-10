@@ -197,6 +197,24 @@ It must sit at the top level of `src`: melpaBuild unpacks the package at the
 source root and the ERT phase loads from `.`, so a nested main file would build
 while its own tests never ran. The part refuses one.
 
+### When the attribute is taken
+
+`name` names two things: the MELPA package and the flake attribute it is
+published under. A flake whose own crate claims `packages.<name>` cannot have
+both — two plain claims on one attribute stop evaluation — so `attributeName`
+moves the attribute and nothing else:
+
+```nix
+nagy.emacs = {
+  name = "my-package";
+  attributeName = "my-package-emacs";
+};
+```
+
+The package is `packages.my-package-emacs` and its ERT check
+`checks.my-package-emacs`. The installed package, its `-pkg.el` and the
+`(require 'my-package)` are the ones `name` and `mainFile` describe.
+
 Tests in `test/*-test.el` run under ERT during the package build, and
 `checks.lint` runs package-lint and checkdoc over the package and its tests.
 `packageRequires` takes derivations.

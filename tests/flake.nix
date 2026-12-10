@@ -140,6 +140,39 @@
             }
           );
 
+          # A flake whose own crate owns `packages.<name>' already: the Emacs
+          # package moves to `attributeName' and keeps its MELPA name. The same
+          # fixture with the default attribute name is the collision the option
+          # exists for.
+          namedEmacs =
+            attributeName:
+            flake-parts.lib.mkFlake { inherit inputs; } {
+              imports = [
+                ../modules/rust.nix
+                ../modules/emacs.nix
+              ];
+              systems = [ system ];
+
+              perSystem =
+                { pkgs, ... }:
+                {
+                  nagy.rust = {
+                    enable = true;
+                    src = ./rust-simple;
+                    craneLib = crane.mkLib pkgs;
+                  };
+                  nagy.emacs = {
+                    enable = true;
+                    src = ./emacs-clash-demo;
+                    name = "rust-simple";
+                    inherit attributeName;
+                  };
+                };
+            };
+
+          splitNames = namedEmacs "rust-simple-emacs";
+          collidingNames = namedEmacs "rust-simple";
+
           workspace = flake-parts.lib.mkFlake { inherit inputs; } {
             imports = [ ../modules/rust.nix ];
             systems = [ system ];
@@ -362,6 +395,26 @@
               otherEmacs.checks.${system}.lint.nativeBuildInputs != config.checks.lint.nativeBuildInputs
             ) "the wrapped runner ignores the emacs option";
             pkgs.runCommand "emacs-option" { } ''
+              touch $out
+            '';
+
+          # Guards `attributeName': the package and its ERT check land under the
+          # attribute it names, the MELPA name stays `name', and the collision it
+          # exists for is real -- the same fixture with the default attribute
+          # name has to stop evaluating, or this check proves nothing.
+          checks.emacs-attribute-name =
+            assert lib.assertMsg (
+              !(builtins.tryEval collidingNames.packages.${system}.rust-simple.drvPath).success
+            ) "two plain claims on `packages.rust-simple' evaluated anyway, so `attributeName' solves nothing";
+            assert lib.assertMsg (
+              splitNames.packages.${system}.rust-simple-emacs.pname == "rust-simple"
+            ) "the attribute name reached the MELPA package name";
+            assert lib.assertMsg (
+              splitNames.checks.${system}.rust-simple-emacs.drvPath
+              == splitNames.packages.${system}.rust-simple-emacs.drvPath
+            ) "the ERT check did not follow the attribute";
+            pkgs.runCommand "emacs-attribute-name" { } ''
+              test -e ${splitNames.packages.${system}.rust-simple-emacs}/share/emacs/site-lisp/elpa
               touch $out
             '';
 
