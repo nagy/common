@@ -50,6 +50,24 @@ derivation, package, docs, tests, clippy and doctests all consume that same
 attribute set, and every per-target difference (the `-p <member>` argument, the
 inherited version) is resolved before it is called.
 
+Every check runs in the `dev` profile while the package and its docs keep the
+release one: a test binary gains nothing from link-time optimization, so the
+suite links in a fraction of the time and keeps line tables, and a shipped
+binary is optimized. cargo keys every artifact on its profile, so
+`cargoArtifactsDev` sits beside `cargoArtifacts`, built from `checkArgs`, which
+differs from `args` in `env` alone: a release cache answers no dev-profile
+request, and a flag or an input that drifted would silently recompile the graph
+inside every check.
+
+`testInPackage` reaches `buildPackage` as `doCheck`, which crane turns on by
+default. The part derives a test check either way, so a consumer that builds the
+package too can run the suite once, in the check.
+
+`extraCheckCommands` reaches the test derivation as `postCheck`, keyed by member
+name, because crane ends its own check phase with `runHook postCheck`. A command
+that names an `#[ignore]`d test therefore runs on the binary the suite already
+linked, and no sibling's check carries it.
+
 `postInstall` is threaded into `buildPackage` alone, because the package is the
 only output that installs a binary: the doc tree, the tests and clippy have
 nothing to finish, so an install hook there would only add a phase that does
@@ -216,6 +234,7 @@ their shell when it is there.
 - Keep default-name claims as `mkDefault` (`packages.default`, `devShells.default`). A flake that enables both parts names the winner itself; a part that forces the name takes that choice away.
 - Do not move the treefmt settings into `rust.nix` or `emacs.nix`. Whether `options.treefmt` exists evaluates before a perSystem module builds its key structure, and the read recurses.
 - Feed every derivation of one target the identical `commonArgs`. Cargo fingerprints dependencies per invocation, so one differing argument silently recompiles the dependency graph inside every package and check.
+- Keep the checks on the dev profile and the package on the release one. `CARGO_PROFILE` is the whole switch, and `cargoWithProfile` reads it inside the builder, so a check that lost it would compile the graph a second time or ship a debug binary.
 - Give every workspace member its own dependency derivation. One shared derivation compiles the whole graph once per member.
 - Key `members` by cargo package name, and keep `checks.workspace-members` in the gate. The keys are the `-p` argument of every member derivation, so a key that is a directory name builds nothing while the real package drops out of the gate; the guard is what turns that silent drift into a failing build.
 - Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
@@ -267,5 +286,9 @@ their shell when it is there.
 - `checks.emacs-check-inputs` guards `checkInputs`: the option has to reach the derivation as `nativeCheckInputs`, and the tool must stay out of the installed package's closure. Its fixture test drives git under ERT, which fails without the option, so the guard does not restate the fixture; `checks.emacs-check-inputs-in-shell` proves the development shell carries it too.
 - `greeting-demo-script-test.el` is the guard for the shebang patch: the fixture's `hello-script` carries `#!/usr/bin/env bash` and a `[[`, so the ERT run fails in the sandbox without `patchShebangs` in the phase and passes with it. Keep both halves; the script alone proves nothing and the test alone proves nothing.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
+- `checks.rust-post-install` guards `postInstall`: the package installs the hook's output and the doc tree stays untouched.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.
+- `checks.rust-extra-check-commands` guards `extraCheckCommands`. The marker has to land in the test output of the member the option names, in both the workspace and the single-package shape, and in no sibling's check; the fixture writes it into `$out`, so an option that stopped reaching `postCheck` leaves the file out.
+- `checks.rust-test-in-package` guards `testInPackage`. `doCheck` never shows up as a derivation attribute, so the guard compares the drv paths of the same fixture with the switch on and off, and builds the one with the suite left on.
+- `checks.rust-check-profile` guards the profile split by reading the two derivations: `CARGO_PROFILE=dev` in the test and clippy checks, and no `CARGO_PROFILE` in the package, which ships optimized. Keep it: a check that lost the variable would still pass, only slower.
 - `checks.rust-workspace-members` guards the `workspace-members` guard: the names it compares against cargo come from its `wanted` file, and a second nested evaluation with a member missing from the list has to change that file. The failing direction itself cannot be built here — a failing derivation cannot be an input of a passing check — so the guard's own comparison is exercised by hand (`members` with a member dropped, `nix build .#checks.<system>.workspace-members`, expect the diff in the log).

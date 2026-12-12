@@ -140,6 +140,17 @@
           '';
         };
 
+        testInPackage = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Run the member's test suite in the package's own check phase, in the
+            package's profile. The module derives `checks.<member>-tests` in the
+            debug profile either way, so a consumer that builds the package too
+            can turn this off and run the suite once, in the check.
+          '';
+        };
+
         linkRunpath = lib.mkOption {
           type = lib.types.bool;
           default = false;
@@ -161,6 +172,21 @@
             members) `-p <member>`. The same string is used by every
             derivation that shares a member's dependency artifacts, which is
             what keeps them reusable.
+          '';
+        };
+
+        extraCheckCommands = lib.mkOption {
+          type = lib.types.attrsOf lib.types.lines;
+          default = { };
+          example = lib.literalExpression ''
+            { my-cli = "cargoWithProfile test -p my-cli --test paints --locked -- --ignored"; }
+          '';
+          description = ''
+            Shell commands appended to a member's test check, keyed by member
+            name (by `pname` in a single-package repository), after the plain
+            suite has run. `cargoWithProfile` is in scope, so a second invocation
+            names the same profile and the same arguments, and the binary it runs
+            was already linked by the suite.
           '';
         };
 
@@ -291,17 +317,41 @@
         }
         // lib.optionalAttrs (target.version != null) { inherit (target) version; };
 
+      # The profile of every check. A test binary gains nothing from link-time
+      # optimization: the suite links in a fraction of the time and keeps line
+      # tables, so a failure still names its line. `debug = 1` writes line tables
+      # only and skips the full debuginfo.
+      # cargo keys every artifact on its profile, so the checks need their own
+      # dependency derivation: a release cache answers no dev-profile request.
+      devEnv = {
+        CARGO_PROFILE = "dev";
+        CARGO_PROFILE_DEV_DEBUG = "1";
+        CARGO_PROFILE_TEST_DEBUG = "1";
+      };
+
       buildTarget =
         target:
         let
           args = commonArgs target;
+
+          # The same build in the profile of the checks. Only `env` differs, so
+          # the flags, the inputs and the arguments stay byte-identical.
+          checkArgs = args // {
+            env = args.env // devEnv;
+          };
+
+          # The cache of the package and of its docs.
           cargoArtifacts = cfg.craneLib.buildDepsOnly args;
+
+          # The cache of the checks below.
+          cargoArtifactsDev = cfg.craneLib.buildDepsOnly checkArgs;
 
           package = cfg.craneLib.buildPackage (
             args
             // {
               inherit cargoArtifacts;
               inherit (cfg) postInstall;
+              doCheck = cfg.testInPackage;
             }
             // lib.optionalAttrs cfg.linkRunpath {
               # autoPatchelfHook runs after the RUNPATH shrink, so the appended
@@ -324,9 +374,12 @@
           );
 
           tests = cfg.craneLib.cargoTest (
-            args
+            checkArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = cargoArtifactsDev;
+              # Crane's check phase ends with `runHook postCheck`, so these run
+              # after the plain suite, over the binary it already linked.
+              postCheck = lib.attrByPath [ target.name ] "" cfg.extraCheckCommands;
               meta.description = "${target.name} test suite";
             }
           );
@@ -335,18 +388,18 @@
           # in the dependency derivation, so clippy recompiles dependencies once
           # per lockfile change. The check itself is cached by Nix.
           clippy = cfg.craneLib.cargoClippy (
-            args
+            checkArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = cargoArtifactsDev;
               cargoClippyExtraArgs = "--all-targets --all-features -- --deny warnings";
               meta.description = "Clippy check";
             }
           );
 
           doctests = cfg.craneLib.cargoDocTest (
-            args
+            checkArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = cargoArtifactsDev;
               meta.description = "Doctests";
             }
           );

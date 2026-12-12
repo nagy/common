@@ -189,6 +189,32 @@
                     ws-cli = ./rust-workspace/crates/ws-cli/Cargo.toml;
                   };
                   primary = "ws-cli";
+
+                  # Guards `extraCheckCommands': the marker has to land in the
+                  # test output of the member it names and nowhere else.
+                  extraCheckCommands.ws-core = ''
+                    mkdir -p $out
+                    touch $out/extra-check-ran
+                  '';
+                };
+              };
+          };
+
+          # The same fixture with the suite left in the package build, which is
+          # the one option it differs in: a guard compares the two derivations
+          # to prove the switch reaches them.
+          packageChecked = flake-parts.lib.mkFlake { inherit inputs; } {
+            imports = [ ../modules/rust.nix ];
+            systems = [ system ];
+
+            perSystem =
+              { pkgs, ... }:
+              {
+                nagy.rust = {
+                  enable = true;
+                  src = ./rust-simple;
+                  craneLib = crane.mkLib pkgs;
+                  testInPackage = true;
                 };
               };
           };
@@ -232,6 +258,15 @@
               mkdir -p $out/share/rust-simple
               echo post-install > $out/share/rust-simple/hook
             '';
+            # Guards `extraCheckCommands' in the single-package shape: the key is
+            # the package name, not the directory name.
+            extraCheckCommands.rust-simple = ''
+              mkdir -p $out
+              touch $out/extra-check-ran
+            '';
+            # The part derives a test check, so this instance leaves the suite
+            # out of the package build.
+            testInPackage = false;
           };
 
           # Both parts claim `devShells.default` as an `mkDefault`, which is an
@@ -278,6 +313,34 @@
           checks.rust-post-install = pkgs.runCommand "rust-post-install" { } ''
             grep -qx post-install ${config.packages.rust-simple}/share/rust-simple/hook
             test ! -e ${config.packages.rust-simple-doc}/share/rust-simple/hook
+            touch $out
+          '';
+
+          # Guards `extraCheckCommands': the command has to run inside the test
+          # check of the member it names, in both the workspace and the
+          # single-package shape, and in no sibling's check.
+          checks.rust-extra-check-commands = pkgs.runCommand "rust-extra-check-commands" { } ''
+            test -e ${workspace.checks.${system}.ws-core-tests}/extra-check-ran
+            test ! -e ${workspace.checks.${system}.ws-cli-tests}/extra-check-ran
+            test -e ${config.checks.default}/extra-check-ran
+            touch $out
+          '';
+
+          # Guards `testInPackage`: the switch has to reach the package
+          # derivation, and the fixture with the suite left on still builds.
+          checks.rust-test-in-package = pkgs.runCommand "rust-test-in-package" { } ''
+            test "${packageChecked.packages.${system}.rust-simple.drvPath}" \
+              != "${config.packages.rust-simple.drvPath}"
+            test -e ${packageChecked.packages.${system}.rust-simple}
+            touch $out
+          '';
+
+          # Guards the profile split: every check reads `CARGO_PROFILE' as dev,
+          # and the package, which ships optimized, reads none.
+          checks.rust-check-profile = pkgs.runCommand "rust-check-profile" { } ''
+            grep -qF '"CARGO_PROFILE","dev"' ${config.checks.default.drvPath}
+            grep -qF '"CARGO_PROFILE","dev"' ${config.checks.clippy.drvPath}
+            ! grep -qF '"CARGO_PROFILE"' ${config.packages.rust-simple.drvPath}
             touch $out
           '';
 
