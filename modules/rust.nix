@@ -520,12 +520,25 @@
         # The sandbox wires these up itself; an interactive `cargo build` does
         # not, so the shell has to carry them explicitly. They go inside `env`
         # because mkShell rejects an `env` attribute that is also a derivation
-        # argument; the consumer's own `env` wins.
+        # argument.
+        # The consumer's `env` wins, except on `RUSTFLAGS`: a table merge replaces
+        # the whole string, so a consumer that names a linker would drop the
+        # rpath beside it. The two are joined instead, and a `cargo build` in the
+        # shell then finds the `dlopen`ed libraries from the binary's own
+        # RUNPATH, with no help from `LD_LIBRARY_PATH`.
         env = {
           LD_LIBRARY_PATH = lib.makeLibraryPath cfg.buildInputs;
           RUSTFLAGS = rpathFlags;
         }
-        // cfg.env;
+        // cfg.env
+        // lib.optionalAttrs (cfg.env ? RUSTFLAGS) {
+          RUSTFLAGS = lib.concatStringsSep " " (
+            lib.filter (flag: flag != "") [
+              rpathFlags
+              cfg.env.RUSTFLAGS
+            ]
+          );
+        };
       };
     in
     lib.mkIf cfg.enable {

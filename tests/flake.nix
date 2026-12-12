@@ -251,6 +251,10 @@
             # Guards the devShell env merge: mkShell refuses an `env` attribute
             # that is also passed as a derivation argument.
             env.LD_LIBRARY_PATH = "";
+            # Guards the `RUSTFLAGS` join: a table merge would keep this string
+            # and drop the rpath beside it.
+            buildInputs = [ pkgs.zlib ];
+            env.RUSTFLAGS = "-C debuginfo=1";
             # Guards the install hook: only the package runs it, so the file it
             # writes is the one place a completion script generated from the
             # installed binary can end up.
@@ -347,6 +351,15 @@
           # `nix flake check` evaluates devShells but never builds them, so a
           # shell broken at build time would leave the checks green.
           checks.rust-shell = config.devShells.rust;
+
+          # Guards the `RUSTFLAGS` join in the devShell. A table merge would keep
+          # the consumer's flag alone, so the derived rpath would vanish from the
+          # one place it is meant to reach.
+          checks.rust-shell-flags = pkgs.runCommand "rust-shell-flags" { } ''
+            grep -qF -- '-Wl,-rpath' ${config.devShells.rust.drvPath}
+            grep -qF -- 'debuginfo=1' ${config.devShells.rust.drvPath}
+            touch $out
+          '';
           checks.emacs-shell = config.devShells.emacs;
           # Guards the `mkDefault' claim: with both parts enabled the bare claim
           # is an evaluation conflict, so this line proves the pick resolves.
