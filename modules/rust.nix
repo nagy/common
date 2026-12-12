@@ -1,26 +1,7 @@
-# Reusable flake part: the house Rust build (crane-based).
+# The house Rust build, crane-based.
 #
-# The module deliberately imports nothing. `pkgs` arrives as a flake-parts
-# perSystem argument, `craneLib` as an option, so this file cannot pin a
-# nixpkgs or a crane behind the consumer's back and cannot read the
-# consumer's inputs (flake.parts best practices: no assumptions about, no
-# traversal of, `inputs`).
-#
-# Consumers wire it up like this:
-#
-#   imports = [ common.flakeModules.rust ];
-#   perSystem = { pkgs, inputs', ... }: {
-#     nagy.rust = {
-#       enable = true;
-#       src = ./.;
-#       craneLib = inputs'.crane.mkLib pkgs;
-#     };
-#   };
-#
-# Everything the flake itself used to spell out (packages, apps, checks,
-# devShell, formatter settings) is derived from that. A workspace also gets
-# `checks.workspace-members`, the one check that is about the flake rather
-# than about a member.
+# Imports nothing: `pkgs` arrives from perSystem and `craneLib` from the
+# consumer, so no nixpkgs or crane is pinned behind a consumer's back.
 { lib, flake-parts-lib, ... }:
 {
   options.perSystem = flake-parts-lib.mkPerSystemOption (
@@ -253,9 +234,6 @@
     let
       cfg = config.nagy.rust;
 
-      # crane reads pname, version and the package description from the
-      # manifest, so the flake never restates them. The module asks crane for
-      # the names only to key its own outputs.
       pnameOf = manifest: (cfg.craneLib.crateNameFromCargoToml { cargoToml = manifest; }).pname;
 
       singleManifest = if cfg.cargoToml != null then cfg.cargoToml else (cfg.src + "/Cargo.toml");
@@ -266,9 +244,8 @@
         ${singleManifest} has no [workspace.package] version
       '') rootToml;
 
-      # cargo's workspace inheritance is resolved here: crane reads only the
-      # manifest it is pointed at and would fall back to 0.0.1 (with a warning)
-      # for every member that says `version.workspace = true`.
+      # Resolve workspace inheritance here: crane reads only the manifest it is
+      # pointed at and would answer 0.0.1 for a member that inherits.
       versionOf =
         manifest:
         let
@@ -276,7 +253,6 @@
         in
         if builtins.isAttrs version && (version.workspace or false) then rootVersion else version;
 
-      # Buildable packages: the one root manifest, or every workspace member.
       targets =
         if cfg.members == { } then
           [
@@ -294,15 +270,10 @@
             version = versionOf manifest;
           }) cfg.members;
 
-      # crane's cargo filter keeps directories, `*.rs`, `*.toml`, `Cargo.lock`
-      # and `.cargo/config`; git-tracked assets of any other kind (locales,
-      # migrations, fixtures read with `include_str!`) are dropped, which is why
-      # `cleanSource` can be turned off.
       src = if cfg.cleanSource then cfg.craneLib.cleanCargoSource cfg.src else cfg.src;
 
-      # The one cargo invocation per target. Dependencies are fingerprinted per
-      # invocation, so deps drv, package, checks and docs must all receive
-      # byte-identical arguments or the artifacts stop being reusable.
+      # One cargo invocation per target: identical arguments or cargo
+      # recompiles the graph inside every package.
       commonArgs =
         target:
         {
@@ -317,12 +288,9 @@
         }
         // lib.optionalAttrs (target.version != null) { inherit (target) version; };
 
-      # The profile of every check. A test binary gains nothing from link-time
-      # optimization: the suite links in a fraction of the time and keeps line
-      # tables, so a failure still names its line. `debug = 1` writes line tables
-      # only and skips the full debuginfo.
-      # cargo keys every artifact on its profile, so the checks need their own
-      # dependency derivation: a release cache answers no dev-profile request.
+      # Checks build in the dev profile: a test binary gains nothing from LTO,
+      # and cargo keys artifacts on the profile, so a release cache answers no
+      # dev-profile request. `debug = 1` writes line tables only.
       devEnv = {
         CARGO_PROFILE = "dev";
         CARGO_PROFILE_DEV_DEBUG = "1";
@@ -334,16 +302,12 @@
         let
           args = commonArgs target;
 
-          # The same build in the profile of the checks. Only `env` differs, so
-          # the flags, the inputs and the arguments stay byte-identical.
           checkArgs = args // {
             env = args.env // devEnv;
           };
 
-          # The cache of the package and of its docs.
           cargoArtifacts = cfg.craneLib.buildDepsOnly args;
 
-          # The cache of the checks below.
           cargoArtifactsDev = cfg.craneLib.buildDepsOnly checkArgs;
 
           package = cfg.craneLib.buildPackage (
@@ -354,17 +318,14 @@
               doCheck = cfg.testInPackage;
             }
             // lib.optionalAttrs cfg.linkRunpath {
-              # autoPatchelfHook runs after the RUNPATH shrink, so the appended
-              # paths survive into the final binary.
               nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.autoPatchelfHook ];
-              # An empty entry would reach patchelf as `--append-rpaths ""`,
-              # which means `.`, so only append a real library path.
+              # `--append-rpaths ""` means `.`, so only append a real path.
               appendRunpaths = lib.optional (cfg.buildInputs != [ ]) (lib.makeLibraryPath cfg.buildInputs);
             }
           );
 
-          # crane fills meta.description for buildPackage outputs only, so
-          # every check below states its own.
+          # buildPackage reads meta.description from the manifest; a check states
+          # its own.
           docs = cfg.craneLib.cargoDoc (
             args
             // {
@@ -377,16 +338,15 @@
             checkArgs
             // {
               cargoArtifacts = cargoArtifactsDev;
-              # Crane's check phase ends with `runHook postCheck`, so these run
-              # after the plain suite, over the binary it already linked.
+              # crane's check phase ends with `runHook postCheck`, over the
+              # binary the suite linked.
               postCheck = lib.attrByPath [ target.name ] "" cfg.extraCheckCommands;
               meta.description = "${target.name} test suite";
             }
           );
 
-          # `--all-features` lints feature-gated code, but those features are not
-          # in the dependency derivation, so clippy recompiles dependencies once
-          # per lockfile change. The check itself is cached by Nix.
+          # `--all-features` lints feature-gated code, which costs one dependency
+          # rebuild per lockfile change.
           clippy = cfg.craneLib.cargoClippy (
             checkArgs
             // {
@@ -429,8 +389,6 @@
         value = t;
       }) built;
 
-      # Package outputs: the build itself plus the static rustdoc tree, which
-      # reuses the same cargoArtifacts, so only doc crates compile.
       packageOutputs = lib.concatMap (t: [
         {
           name = t.target.name;
@@ -455,11 +413,9 @@
           nagy.rust.primary: no buildable package named "${primaryName}"
         '');
 
-      # `members' is a hand-written list and cargo keeps its own idea of the
-      # workspace, so a member the list misses loses its tests, clippy run and
-      # docs from the gate without any evaluation failing. The two sets are
-      # compared in a build, the only place cargo can answer. Names only: the
-      # attribute keys are what becomes `-p <member>'.
+      # `members` is hand-written and cargo holds the real set, so the two are
+      # compared in a build and a missing member fails the gate instead of
+      # silently losing its tests. Names only: the key is the `-p` argument.
       membersCheck =
         let
           # Sorted here so the diff below reports only real differences.
@@ -472,13 +428,11 @@
             nativeBuildInputs = [
               pkgs.cargo
               pkgs.jq
-              # A sandbox home is `/homeless-shelter', which cargo would try to
-              # write its config into. The hook points `HOME' at `$TMPDIR'.
+              # A sandbox `HOME` is `/homeless-shelter`, which cargo would write
+              # its config into.
               pkgs.writableTmpDirAsHomeHook
             ];
-            # The filtered source, so this reads exactly the manifests the builds
-            # get; a member the filter dropped fails here instead of building
-            # half a workspace.
+            # The filtered source, so this reads the manifests the builds get.
             inherit src;
             inherit wanted;
           }
@@ -497,17 +451,15 @@
             touch $out
           '';
 
-      # Single-crate repositories keep the plain check names the house style
-      # uses; workspaces prefix them per member so they cannot collide, and a
-      # workspace gets no `checks.default` because picking one member would
-      # hide the others from `nix build .#checks`.
+      # A single crate keeps `checks.default`; a workspace prefixes per member,
+      # so names cannot collide and no member hides behind a default.
       checkName = t: suffix: if cfg.members == { } then suffix else "${t.target.name}-${suffix}";
       testsCheckName = t: checkName t (if cfg.members == { } then "default" else "tests");
 
       hasTreefmt = options ? treefmt;
 
-      # Kept identical to the package's rpath handling so that `cargo run` in
-      # the devShell links the same way the sandboxed build does.
+      # The same flags the package's rpath gate bakes in, so a build in the
+      # shell links alike.
       rpathFlags = lib.concatStringsSep " " (
         map (p: "-C link-arg=-Wl,-rpath,${p}") (
           lib.filter (p: p != "") (lib.splitString ":" (lib.makeLibraryPath cfg.buildInputs))
@@ -517,15 +469,9 @@
       devShell = cfg.craneLib.devShell {
         packages = cfg.devShell.extraPackages ++ lib.optional hasTreefmt config.treefmt.build.wrapper;
         inherit (cfg) buildInputs;
-        # The sandbox wires these up itself; an interactive `cargo build` does
-        # not, so the shell has to carry them explicitly. They go inside `env`
-        # because mkShell rejects an `env` attribute that is also a derivation
-        # argument.
-        # The consumer's `env` wins, except on `RUSTFLAGS`: a table merge replaces
-        # the whole string, so a consumer that names a linker would drop the
-        # rpath beside it. The two are joined instead, and a `cargo build` in the
-        # shell then finds the `dlopen`ed libraries from the binary's own
-        # RUNPATH, with no help from `LD_LIBRARY_PATH`.
+        # Inside `env`, because mkShell rejects an `env` attribute that is also a
+        # derivation argument. `RUSTFLAGS` is joined, not replaced: a table merge
+        # would drop the rpath beside a consumer's own flag.
         env = {
           LD_LIBRARY_PATH = lib.makeLibraryPath cfg.buildInputs;
           RUSTFLAGS = rpathFlags;
@@ -543,9 +489,7 @@
     in
     lib.mkIf cfg.enable {
       packages = (lib.listToAttrs packageOutputs) // {
-        # A default priority: a flake with several parts has more than one
-        # candidate, and then the consumer names the one it wants instead of
-        # this module picking silently.
+        # `mkDefault`, so a flake with two parts names the winner itself.
         default = lib.mkDefault primary.package;
       };
 
@@ -570,8 +514,6 @@
           ) built
         )
         // lib.optionalAttrs (cfg.members != { }) {
-          # Only a workspace can drift from its list, so only a workspace
-          # carries the guard.
           workspace-members = membersCheck;
         };
 
@@ -585,9 +527,6 @@
 
       devShells = lib.mkIf cfg.devShell.enable {
         ${cfg.devShell.name} = devShell;
-        # `mkDefault' so a flake that enables one part gets a default shell for
-        # free, and one that enables two can still name the winner itself. The
-        # same claim on both sides is the signal, not a silent coin toss.
         default = lib.mkDefault devShell;
       };
     };

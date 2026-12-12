@@ -1,17 +1,7 @@
-# Reusable flake part: the house Emacs Lisp package build (melpaBuild).
+# The house Emacs package build, `melpaBuild`-based.
 #
-# Like `modules/rust.nix`, this file imports nothing: `pkgs` arrives as a
-# flake-parts perSystem argument and no input of the consumer is read.
-#
-#   imports = [ common.flakeModules.emacs ];
-#   perSystem = { ... }: {
-#     nagy.emacs = {
-#       enable = true;
-#       src = ./.;
-#       name = "my-package";
-#       meta.description = "What it does";
-#     };
-#   };
+# Imports nothing: `pkgs` arrives from perSystem and no consumer input is read.
+# The version carries the consumer flake's last commit date.
 {
   lib,
   self,
@@ -19,13 +9,9 @@
   ...
 }:
 let
-  # Date of the consumer flake's last commit as YYYY-MM-DD, folded into the
-  # version below. Read from the top-level module arguments: the perSystem-only
-  # `self'` is built by transposing this flake's own outputs, so reading it from
-  # a perSystem module re-enters evaluation (infinite recursion).
-  #
-  # `lastModifiedDate` is a UTC timestamp such as 20260922133522; a dirty or
-  # non-git source has none, so fall back to the epoch instead of failing.
+  # The consumer flake's last commit date, part of the unstable version below.
+  # Read from the top-level arguments: the perSystem `self` is built by
+  # transposing this flake's own outputs and re-enters evaluation.
   lastModifiedDate = (self.sourceInfo or { }).lastModifiedDate or "19700101000000";
   commitDate = "${builtins.substring 0 4 lastModifiedDate}-${
     builtins.substring 4 2 lastModifiedDate
@@ -354,10 +340,8 @@ in
 
       cleanSrc = lib.cleanSource cfg.src;
 
-      # Every `.el' under `src', read at evaluation time. Both the package
-      # header and the `;; NIX-EMACS-PROGRAM:' annotations come from here, so
-      # neither is restated in the consumer's flake. Reading `src' is why it must
-      # be a plain path or a fetched source, not a derivation output (IFD).
+      # Read at evaluation time, so `src` must be a plain path or a fetched source,
+      # not a derivation output.
       elispFiles =
         map
           (file: {
@@ -368,9 +352,7 @@ in
             lib.filter (file: lib.hasSuffix ".el" (toString file)) (lib.filesystem.listFilesRecursive cleanSrc)
           );
 
-      # The file that carries the package header. One `nagy.emacs' is one MELPA
-      # package and one MELPA package has one header, so secondary files and
-      # tests may repeat the banner freely: only this file is authoritative.
+      # One package has one header, so only the main file is authoritative.
       mainFile =
         if cfg.mainFile == null then
           "${cfg.name}.el"
@@ -388,12 +370,8 @@ in
         else
           found.text;
 
-      # A library header field, e.g. `;; URL: https://example.org'. The field
-      # name is matched case-insensitively, like `lm-header' with its
-      # `case-fold-search t': `;; Url:' is a spelling package-build accepts, and
-      # a flake that only saw the other one would report the MELPA homepage
-      # while the generated `-pkg.el' carried the real URL. The value keeps its
-      # case; only the name is lowercased for comparison.
+      # The field name is matched case-insensitively, like `lm-header`, because
+      # package-build accepts both spellings; the value keeps its case.
       headerField =
         field: text:
         let
@@ -410,11 +388,8 @@ in
         in
         if values == [ ] then null else lib.trim (lib.head values);
 
-      # `;;; <file> --- <summary>  -*- lexical-binding: t; -*-' holds the summary
-      # melpaBuild derives the `-pkg.el' description from, so `meta.description'
-      # reads it instead of repeating it. The `---' is anchored right after the
-      # file name: a summary containing ` --- ' must survive, and a greedy scan
-      # to the last one would cut it off. Trailing period dropped: nixpkgs style.
+      # The `---` is anchored right after the file name, so a summary holding
+      # ` --- ` survives. Trailing period dropped, nixpkgs style.
       summary =
         let
           values = lib.filter (value: value != null) (
@@ -443,8 +418,7 @@ in
         else
           throw "${mainFile}: no summary in a `;;; <file> --- <summary>' line; set meta.description";
 
-      # Two copies of a version string are one copy too many, so the header owns
-      # it and the flake cannot disagree.
+      # The header owns the version, so the flake cannot disagree.
       headerVersion =
         let
           value = headerField "Version" mainText;
@@ -465,11 +439,8 @@ in
           in
           if url != null then url else headerField "Homepage" mainText;
 
-      # Every `lib.licenses' entry carries its SPDX ids, some of them a list, so
-      # the SPDX header resolves to the attrset the flake used to name by hand.
-      # nixpkgs has no two entries for one id, which is what makes the lookup
-      # unambiguous; a compound expression (`MIT OR Apache-2.0') matches nothing
-      # and stops evaluation.
+      # Some entries carry a list of SPDX ids. A compound expression
+      # (`MIT OR Apache-2.0`) matches nothing and stops evaluation.
       licensesBySPDX = lib.listToAttrs (
         lib.concatMap (
           name:
@@ -498,13 +469,10 @@ in
         else
           throw "${mainFile}: cannot map the license `${licenseText}' to a lib.licenses entry; set meta.license";
 
-      # `;; Author: Name <mail>' becomes the record `lib.maintainers.<handle>'
-      # would give, matched by address because that is what the header states.
-      #
-      # Read through `pkgs.lib': flake-parts hands its own nixpkgs.lib to a
-      # perSystem module, and that copy resolves `maintainers/maintainer-list.nix'
-      # relative to a flake-input path which lazy trees may never materialize.
-      # The consumer's `pkgs' always has the list.
+      # Matched by address, which is what the header states.
+      # Read through `pkgs.lib`: the perSystem copy resolves
+      # `maintainers/maintainer-list.nix` against a flake-input path that lazy trees
+      # may never materialize.
       maintainersByEmail = lib.listToAttrs (
         lib.concatMap (
           handle:
@@ -521,9 +489,7 @@ in
         ) (lib.attrNames pkgs.lib.maintainers)
       );
 
-      # `Name <mail>' one or more times; a bare address is accepted too, because
-      # that is also legal in the header, so the fallback takes the word that
-      # holds the `@' rather than the whole `Name mail' piece.
+      # `Name <mail>` one or more times, or a bare address, which the header allows.
       emailsIn =
         value:
         let
@@ -564,100 +530,61 @@ in
 
       lintFiles = "*.el" + lib.optionalString testsEnabled " test/*.el";
 
-      # A `-pkg.el' main file cannot be handed to package-lint: it reads that name
-      # as an old-style `(define-package ...)' descriptor and stops with
-      # "Malformed package descriptor file". The copy is what the second pass
-      # reads instead; it lives in a directory no glob descends into, so checkdoc
-      # never sees it and the first pass never lints it as a second file.
+      # package-lint reads a `-pkg.el` name as an old-style descriptor and stops with
+      # "Malformed package descriptor file". The copy sits where no glob descends, so
+      # checkdoc never sees it.
       mainFileCopyPath = ".lint-main/${cfg.name}-core.el";
 
-      # Every top-level `.el' but the main file itself. Under `mainFileCopy' the
-      # lint pass becomes two: the main file alone, where its header keeps the
-      # main-file checks, then everything else as a secondary file of the copy. A
-      # secondary library therefore must not restate the package's headers; the
-      # copy carries them, which is the same rule the package follows.
+      # Under `mainFileCopy` the pass runs twice: the main file alone, then everything
+      # else as a secondary file of the copy.
       secondaryFiles = map (file: file.rel) (
         lib.filter (file: !(lib.hasInfix "/" file.rel) && file.rel != mainFile) elispFiles
       );
 
-      # `name' joins the list only when the copy is the main file, because here
-      # package-lint derives a secondary file's prefix from the copy's stem
-      # (`<name>-core') instead of from the package name.
+      # package-lint derives a secondary prefix from the copy's stem, not the name.
       sanePrefixes =
         mainFileArg:
         cfg.lint.prefixes ++ lib.optional (mainFileArg == mainFileCopyPath) (lib.escapeRegex cfg.name);
 
-      # One wrapper carries the `packageRequires' and `buildRequires' packages
-      # into every Emacs that runs the package rather than builds it: a plain
-      # Emacs cannot see them, because a package installed by `elpa' sits in
-      # `elpa/<pkg>-<version>', and a tree-sitter grammar is only found through
-      # `treesit-extra-load-path', which the wrapper's `site-start.el' fills from
-      # the packages' `lib' directories. The compile keeps `melpaBuild''s own
-      # Emacs: a wrapper carries no setup hook, so passing one there would drop
-      # `EMACSLOADPATH' altogether, and it carries no `withNativeCompilation', so
-      # the native compile would silently stop.
-      #
-      # `packageRequires' belongs here for the devShell's sake: a human hacks on
-      # the package together with the dependencies it declares, and without them
-      # the shell is the one Emacs in the repo that cannot `require' the
-      # package's own runtime dependencies. `checks.emacs-package-requires-in-shell'
-      # in tests/flake.nix holds that half.
+      # Carries `packageRequires` and `buildRequires` into every Emacs that runs the
+      # package rather than builds it: a plain Emacs sees neither `elpa/<pkg>-<version>`
+      # nor `treesit-extra-load-path`. The compile keeps `melpaBuild`'s own Emacs,
+      # because a wrapper has no setup hook and no `withNativeCompilation`.
       wrapEmacs =
         emacsPackages:
         emacsPackages.emacsWithPackages (p: cfg.packageRequires ++ cfg.buildRequires ++ [ p.package-lint ]);
 
-      # The lint gate and the devShell are separate derivations built from the
-      # option tree, so they take the option's Emacs. The ERT run is part of the
-      # package and takes the wrapper of the package set it is built with --
-      # `ertPhase' below -- so an override of the build Emacs tests the bytecode
-      # it produced instead of another Emacs's.
+      # The lint gate and the shell take the option's Emacs; the ERT run takes the
+      # wrapper of the Emacs it is built with, so an override tests its own bytecode.
       runEmacs = wrapEmacs (pkgs.emacsPackagesFor cfg.emacs);
 
-      # Program pinning, declared in the Elisp next to the defcustom it affects:
+      # Program pinning, declared next to the defcustom it affects:
       #
       #   ;; NIX-EMACS-PROGRAM: my-package-curl-program curl
       #   ;; NIX-EMACS-PROGRAM: my-package-python-program python3 python3.12
       #
-      # The line names a defcustom, the nixpkgs attribute of the program it
-      # holds and, optionally, the binary inside that package. Everything else
-      # is derived from the source: the `substituteInPlace' pattern includes the
-      # default as written, so the annotation cannot drift away from a flake
-      # copy of the same string. Every `.el' under `src' is scanned, tests
-      # included: annotate the file that defines the defcustom. Reading `src' is
-      # why it must be a plain path or a fetched source, not a derivation output
-      # (that would be an IFD).
-      #
-      # The one accepted shape. Leading whitespace and extra semicolons are
-      # tolerated, because the defcustom may sit inside a nested form; anything
-      # else that mentions the marker is an error. A line the scan does not see
-      # would ship the bare program name and keep the gate green, which is the
-      # mistake this mechanism exists to prevent.
+      # The line names a defcustom and the nixpkgs attribute of the program, then
+      # optionally the binary. Every `.el` under `src` is scanned; leading whitespace
+      # and extra semicolons are tolerated, and anything else carrying the marker is an
+      # error, because a line the scan misses ships a bare program name.
       annotationMarker = "NIX-EMACS-PROGRAM";
       annotationPattern = "[[:space:]]*;;+[[:space:]]*NIX-EMACS-PROGRAM:[[:space:]]+(.*)";
 
       programAnnotations = lib.concatMap (
         file:
-        # A file that never mentions the marker is one literal split of its text,
-        # not a walk of every line: `lib.hasInfix` builds a regex per call and
-        # `builtins.match` compiles one per line, so the walk alone was 15% of a
-        # 20 000-line repository's evaluation.  This test splits no line either
-        # way, because it answers on the whole text.
+        # `lib.hasInfix` builds a regex per call, so an unannotated file answers on one
+        # split of its text instead of a match per line.
         if lib.length (lib.splitString annotationMarker file.text) < 2 then
           [ ]
         else
-          # Split once and walk the result.  Splitting the whole text per line
-          # makes the scan quadratic in the file length, which turns a 5 000-line
-          # test file into minutes of evaluation.  `concatLists` flattens the one
-          # list each line answers, so the outer `concatMap` still sees annotations.
+          # Split once, then walk: a per-line `lib.splitString` is quadratic in the length.
           lib.concatLists (
             lib.imap0 (
               index: line:
               let
                 where = "${file.rel}:${toString (index + 1)}";
                 rest = builtins.match annotationPattern line;
-                # `lib.trim' also drops the `\r' of a CRLF checkout, which would
-                # otherwise end up inside the last field and produce an error that
-                # names a package which does exist.
+                # `lib.trim` also drops the `\r` of a CRLF checkout.
                 fields =
                   if rest == null then
                     [ ]
@@ -668,10 +595,8 @@ in
                 count = lib.length fields;
               in
               if rest == null then
-                # `builtins.match` rather than `lib.hasInfix`: the latter builds a
-                # regex per call, which measures four times the cost of one match,
-                # and this runs on every line of a file that does carry the marker.
-                # The marker is a plain word, so interpolating it needs no escaping.
+                # `builtins.match`, not `lib.hasInfix`: this runs on every line of an annotated
+                # file.
                 if builtins.match ".*${annotationMarker}.*" line != null then
                   throw "${where}: an annotation must read exactly `;; NIX-EMACS-PROGRAM: <defcustom> <nixpkgs attribute> [<binary>]', got `${lib.trim line}'"
                 else
@@ -692,9 +617,7 @@ in
           )
       ) elispFiles;
 
-      # The package an annotation names, looked up once: the patch below needs
-      # it for `lib.getExe', the devShell needs it for PATH, and both want the
-      # annotation's file and line when the attribute is wrong.
+      # Looked up once: the patch, the shell PATH and both error messages need it.
       programPackage =
         {
           where,
@@ -707,10 +630,8 @@ in
         else
           throw "${where}: `NIX-EMACS-PROGRAM: ${symbol}' names `${package}', which is not an attribute of pkgs";
 
-      # One substitution per annotation. `--replace-fail' is the point of the
-      # exercise: a defcustom that moved, was reflowed or lost its string default
-      # stops the build instead of shipping a package that looks a bare program
-      # name up in `$PATH' at runtime.
+      # `--replace-fail`: a defcustom that moved stops the build instead of shipping a
+      # package that looks a bare name up in `$PATH`.
       programPatch =
         {
           rel,
@@ -723,9 +644,7 @@ in
         let
           pkg = programPackage { inherit where symbol package; };
 
-          # `lib.getExe' only when the annotation names the binary: a package
-          # without `meta.mainProgram' cannot answer `lib.getExe'. Neither
-          # checks that the binary exists, which is why the patch below does.
+          # `lib.getExe` needs a `meta.mainProgram`, so only when the binary is named.
           exe =
             if binary != null then
               lib.getExe' pkg binary
@@ -734,10 +653,8 @@ in
             else
               throw "${where}: `${package}' declares no meta.mainProgram; name the binary as the third field of `NIX-EMACS-PROGRAM: ${symbol}'";
 
-          # The defcustom head up to and including the opening quote, plus the
-          # default, exactly as written. Group 1 therefore carries the
-          # whitespace after the symbol, which is what makes the pattern match
-          # a form broken over several lines.
+          # Group 1 carries the whitespace after the symbol, so a form broken over several
+          # lines still matches.
           head = builtins.match ".*(\\(defcustom[[:space:]]+${lib.escapeRegex symbol}[[:space:]]+)\"([^\"]*)\".*" text;
         in
         if head == null then
@@ -746,11 +663,9 @@ in
           throw "${where}: the default of `${symbol}' holds an escaped quote; pin it in `postPatch' instead"
         else
           ''
-            # `lib.getExe' only concatenates; a mistyped binary name would
-            # patch in a path that nothing provides and fail at runtime.
+            # `lib.getExe` only concatenates, so a mistyped binary fails at runtime.
             if [ ! -x ${lib.escapeShellArg exe} ]; then
-              # No backticks in this message: the shell would read them as
-              # command substitution.
+              # No backticks: the shell would read them as command substitution.
               echo "${where}: ${exe} is not an executable; check the binary field of the NIX-EMACS-PROGRAM annotation for ${symbol}" >&2
               exit 1
             fi
@@ -759,23 +674,18 @@ in
               ${lib.escapeShellArg "${lib.elemAt head 0}\"${exe}\""}
           '';
 
-      # Annotated patches first: `postPatch' is the escape hatch and may build
-      # on what they produced.
+      # `postPatch` is the escape hatch and may build on the annotated patches.
       postPatch = lib.concatMapStrings programPatch programAnnotations + cfg.postPatch;
 
       annotatedPrograms = lib.unique (map programPackage programAnnotations);
 
-      # One "--eval <expr>" pair per expression. Escaping happens once, on the
-      # whole argument list: the expressions routinely contain quotes,
-      # parentheses and `\\|' alternations.
+      # One `--eval` pair per expression, escaped once over the argument list.
       elisp = expr: [
         "--eval"
         expr
       ];
 
-      # A null `mainFileArg' is the first pass of `mainFileCopy': every
-      # top-level file is then linted as its own main file, which is the only way
-      # the package's own header keeps its main-file checks.
+      # A null `mainFileArg` is the first pass of `mainFileCopy`.
       packageLintArgs =
         mainFileArg:
         [
@@ -794,44 +704,28 @@ in
           "package-lint-batch-and-exit"
         ];
 
-      # Byte-compilation warnings fail the build: the cheapest lint the package
-      # will ever get. Silence only noisy third-party warnings, never your own.
-      #
-      # Takes the wrapper explicitly: the package build supplies its own, so that
-      # an override moves the suite with the bytecode.
+      # A warning fails the build. The wrapper arrives as an argument, so an override
+      # moves the suite with the bytecode.
       ertPhase = emacs: ''
         runHook preCheck
 
-        # melpaBuild unpacks the whole source tree, so the default `test' of
-        # `src' is already in the build directory; a `tests.dir' pointing
-        # elsewhere is not. Merge instead of copying into it, because `cp -r'
-        # with an existing destination nests a second tree inside it.
+        # `cp -r` onto an existing destination nests a tree inside itself, so merge.
         mkdir -p ./test
         cp -r ${testsDir}/. ./test
 
-        # A fixture the suite spawns keeps a portable `#!/usr/bin/env bash'
-        # line, and a build sandbox has no /usr/bin/env, so it would not run
-        # here.  Rewrite the `#!' line of every executable script in the test
-        # tree to an interpreter the build has; data fixtures stay untouched,
-        # because only files with the exec bit are considered.  An interpreter
-        # the build does not have is still the consumer's problem: it belongs
-        # in `checkInputs'.
+        # A fixture keeps a portable `#!/usr/bin/env bash`, which a sandbox lacks. An
+        # interpreter the build does not have belongs in `checkInputs`.
         patchShebangs ./test
 
-        # Glob the test files so a new test/<unit>-test.el needs no flake edit.
-        # printf repeats "-l %s" per match. failglob turns an empty glob into a
-        # shell error, so the || guard fires even without `set -e'. Restore the
-        # default immediately: later globs must not inherit failglob semantics.
-        # The unquoted $test_args is intentional: the words must split back into
-        # -l <file> pairs.
+        # `failglob` makes an empty glob a shell error even without `set -e`, and the
+        # restore has to follow at once. The unquoted `$test_args` splits back into
+        # `-l <file>` pairs.
         shopt -s failglob
         test_args=$(printf -- "-l %s " test/*-test.el) || { echo 'no tests matched test/*-test.el' >&2; exit 1; }
         shopt -u failglob
 
-        # ERT loads a test file rather than compiling it, so a warning-only
-        # defect in the suite (an undefined function, a wrong arity, an unused
-        # argument) would only fire on the line that runs. `package-initialize'
-        # first, or the compile cannot resolve a declared dependency.
+        # ERT loads test files, so a warning-only defect would only fire on the line
+        # that runs.
         ${lib.optionalString cfg.tests.byteCompile ''
           ${emacs}/bin/emacs -batch -L . -L test \
             --eval '(package-initialize)' \
@@ -839,14 +733,9 @@ in
             -f batch-byte-compile test/*-test.el
         ''}
 
-        # The dependencies are on `EMACSLOADPATH' as `<pkg>/share/emacs/site-lisp',
-        # and a nixpkgs Emacs package keeps its files one level below that, in
-        # `elpa/<pkg>-<version>'. `require' does not descend, so the setup hook
-        # alone leaves every declared dependency unloadable here, including the
-        # `packageRequires' ones. `package-initialize' is what turns those
-        # directories into package dirs, the same call `elpa2nix' makes for the
-        # compile; without it a test that loads the package under test, or a
-        # `buildRequires' layer, fails on `Cannot open load file'.
+        # `require` does not descend into `elpa/<pkg>-<version>`, so the setup hook alone
+        # leaves every declared dependency unloadable. `package-initialize` is what turns
+        # those directories into package dirs.
         ${emacs}/bin/emacs -batch -L . -L test \
           --eval '(package-initialize)' \
           $test_args \
@@ -855,27 +744,10 @@ in
         runHook postCheck
       '';
 
-      # The package stays overridable, so a flake that consumes it as an input
-      # can rebuild it against another Emacs:
-      #
-      #   inputs.my-package.packages.${system}.my-package.override {
-      #     emacs = pkgs.emacs31;
-      #   }
-      #
-      # The surface is the leaf of the build and nothing else, and its default
-      # is the `emacs' option, so the package and the rest of the part name the
-      # same Emacs. `melpaBuild' closes over the Emacs of its package set, so the
-      # set is derived from `emacs' here rather than passed through: an override
-      # of one argument moves every dependency with it, and a package set for a
-      # different Emacs cannot ride along unnoticed. Everything else the
-      # arguments below omit -- `version', `meta', the `;; NIX-EMACS-PROGRAM:'
-      # patches, `testsDir' -- is computed from `cfg.src' above, at evaluation
-      # time, where an override applied afterwards cannot reach it. `src' stays
-      # out for that reason: an overridden source would ship the fork's code
-      # while the ERT phase still ran the configured source's tests. `runEmacs'
-      # stays out as well, which is the argument for the option: an override
-      # moves the package alone, the option moves the tests, the lint gate and
-      # the shell with it.
+      # The surface is the leaf of the build: the Emacs, its package set and
+      # `melpaBuild`, defaulting to the option's Emacs. Everything else is computed
+      # from `cfg.src` at evaluation time, where an override cannot reach it: an
+      # overridden `src` would ship the fork's code with the configured tests.
       package = lib.makeOverridable (
         {
           emacs ? cfg.emacs,
@@ -887,24 +759,15 @@ in
             pname = cfg.name;
             inherit version;
             src = cleanSrc;
-            # Never take this package from a substituter, and never ship the
-            # build to a remote builder. Two different escapes, hence two
-            # attributes: `allowSubstitutes = false' stops Nix substituting the
-            # output (unless `always-allow-substitutes' overrides it), and
-            # `preferLocalBuild' keeps the build on this machine when
-            # distributed building is on. A cache can then never answer with a
-            # package built from another source tree.
+            # `allowSubstitutes` and `preferLocalBuild` are two escapes, so no cache can
+            # answer with a package built from another source tree.
             allowSubstitutes = false;
             preferLocalBuild = true;
             inherit (cfg) packageRequires;
-            # `packageRequires' becomes `propagatedBuildInputs' and
-            # `propagatedUserEnvPkgs', which is what installs a dependency into
-            # the user's environment. A build-only dependency takes the other
-            # side of that split: `buildInputs' is enough for the Emacs setup
-            # hook to put its `site-lisp' on `EMACSLOADPATH' for the build and
-            # the install-time compile, and the output keeps no reference.
-            # `nativeBuildInputs' would not: under `strictDeps' the setup hook
-            # skips that list, and the compile fails on the missing library.
+            # `packageRequires` is propagated into the user's environment. A build-only
+            # dependency in `buildInputs` reaches `EMACSLOADPATH` and the install-time
+            # compile, and the output names none of it; `nativeBuildInputs` is skipped under
+            # `strictDeps`.
             buildInputs = cfg.buildRequires;
             turnCompilationWarningToError = true;
             meta = lib.filterAttrs (_: v: v != null) {
@@ -921,9 +784,7 @@ in
           // lib.optionalAttrs testsEnabled {
             doCheck = true;
             checkPhase = ertPhase (wrapEmacs emacsPackages);
-            # Only `checkPhase' sees these, so the byte-compile above is not
-            # given a program it must not depend on, and the output names none
-            # of them. `buildInputs' would leak them into the package's closure.
+            # Only `checkPhase` sees these, and the output names none of them.
             nativeCheckInputs = cfg.checkInputs;
           }
         )
@@ -934,30 +795,25 @@ in
       lintCheck =
         pkgs.runCommand "${cfg.name}-lint"
           {
-            # Same two attributes as the package: the gate is cheap, so a
-            # cached or remotely built result is never worth having.
+            # Two attributes, like the package: a cached or remote result is not worth having.
             allowSubstitutes = false;
             preferLocalBuild = true;
             nativeBuildInputs = [
               runEmacs
-              # Gives Emacs a private writable HOME (it writes ~/.emacs.d and tramp
-              # caches), so checks cannot leak state into each other.
+              # Emacs needs a writable HOME, or checks leak state into each other.
               pkgs.writableTmpDirAsHomeHook
             ];
           }
           ''
-            # `src' may be pre-filtered; copy the whole tree because test/ is part
-            # of the lint surface.
+            # `src` may be pre-filtered, and test/ is part of the lint surface.
             cp -r ${cleanSrc}/. .
 
             ${runEmacs}/bin/emacs ${
               lib.escapeShellArgs (packageLintArgs (if cfg.lint.mainFileCopy then null else mainFile))
             } ${if cfg.lint.mainFileCopy then lib.escapeShellArgs [ mainFile ] else lintFiles}
             ${lib.optionalString (cfg.lint.mainFileCopy && testsEnabled) ''
-              # The copy stands in for the main file, because package-lint cannot
-              # read one whose name ends in `-pkg.el'. Every other file lints as a
-              # secondary file of it, so the package's own header stays the only
-              # place that declares its dependencies.
+              # package-lint cannot read a `-pkg.el` main file, so the copy carries the header
+              # and every other file lints as its secondary.
               mkdir -p ${lib.dirOf mainFileCopyPath}
               cp ${mainFile} ${mainFileCopyPath}
               ${runEmacs}/bin/emacs ${lib.escapeShellArgs (packageLintArgs mainFileCopyPath)} ${lib.escapeShellArgs secondaryFiles} test/*.el
@@ -975,31 +831,21 @@ in
       devShell = pkgs.mkShell {
         packages = [
           runEmacs
-          # The wrapper is a `runCommand' and carries no setup hook, so the plain
-          # Emacs stays for its own: it is what exports the `EMACSLOADPATH' that
-          # `extraPackages' and the dependencies below need, and the wrapper
-          # inherits and extends it.
+          # The wrapper is a `runCommand` with no setup hook, so the plain Emacs stays for
+          # the `EMACSLOADPATH` the dependencies need.
           cfg.emacs
         ]
         ++ cfg.devShell.extraPackages
-        # A build-only dependency is exactly the optional layer a human hacks on
-        # in this shell, so it arrives here rather than in a second
-        # `extraPackages' entry that could disagree with the build.
+        # The optional layer a human hacks on, taken from the build option.
         ++ cfg.buildRequires
-        # The suite runs ad hoc in the shell too, so the tools the checkPhase
-        # gets belong on its `PATH' as well. A setup hook in the list is a no-op
-        # here: it only redirects `HOME' when the real one is not writable.
+        # The tools `checkPhase` gets belong on the shell's PATH too.
         ++ cfg.checkInputs
-        # The annotated programs are already in the package's closure through the
-        # substituted path. On the shell's PATH they make the documented default
-        # work while hacking, instead of a hand-written `extraPackages' entry per
-        # annotation.
+        # Already in the closure through the substituted path; here they make the
+        # documented default work.
         ++ annotatedPrograms
         ++ lib.optional hasTreefmt config.treefmt.build.wrapper;
 
-        # The plain Emacs wins the `emacs' name on `PATH' whatever the order
-        # above, and only the wrapper carries the dependencies and fills
-        # `treesit-extra-load-path', so the hook puts the wrapper in front.
+        # Only the wrapper carries the dependencies, so put it in front.
         shellHook = ''
           export PATH="${runEmacs}/bin:$PATH"
         '';
@@ -1012,11 +858,8 @@ in
       };
 
       checks = {
-        # `nix flake check' builds every `checks.*' but only evaluates
-        # `packages.*', so the ERT run inside the package build would stay out
-        # of the gate. The check carries the package's name, not `default': the
-        # Rust part claims `checks.default', and an `mkDefault' that lost to it
-        # would drop the suite from a flake that enables both parts.
+        # `nix flake check` builds the checks and only evaluates the packages. The name
+        # is the attribute, not `default`, which the Rust part claims.
         ${cfg.attributeName} = package;
       }
       // lib.optionalAttrs cfg.lint.enable {
@@ -1025,9 +868,7 @@ in
 
       devShells = lib.mkIf cfg.devShell.enable {
         ${cfg.devShell.name} = devShell;
-        # `mkDefault' so a flake that enables one part gets a default shell for
-        # free, and one that enables two can still name the winner itself. The
-        # same claim on both sides is the signal, not a silent coin toss.
+        # `mkDefault`, so a flake with two parts names the winner itself.
         default = lib.mkDefault devShell;
       };
     };

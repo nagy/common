@@ -271,7 +271,7 @@ their shell when it is there.
 - `pname`, `version` and the description come from the manifest. Never restate them in the flake. For an Emacs package the manifest is the `;;; <name>.el` header, so a flake sets `name`, `src` and at most the fields the consumer wants to overrule.
 - Read maintainers through `pkgs.lib.maintainers`, never `lib.maintainers`. flake-parts hands a perSystem module its own `nixpkgs.lib`, whose maintainer list is resolved relative to a flake-input path that lazy trees may never materialize; the consumer's `pkgs` always has it.
 - Keep header parsing on the main file only, and keep the main file at the top level of `src`. One `nagy.emacs` is one MELPA package: reconciling the banners of secondary files or tests invents a conflict that has no meaning, and a nested main file would build without its own ERT run.
-- Comments explain why the code has this shape and name the naive version that breaks.
+- A comment earns its line only when it names something the code cannot show: an external behavior, a failure the naive version has. Anything a reader sees in the next line goes.
 - Shell fragments inside derivations escape once, over the whole argument list, as `elisp` does in `emacs.nix`.
 - Check names: plain `<suffix>` for a single crate, `<member>-<suffix>` for a workspace member, so they cannot collide.
 - Commit messages: imperative subject line, one semantic change per commit.
