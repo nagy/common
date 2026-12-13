@@ -29,6 +29,10 @@ at the root: a flake input's lock entry records every input of its inputs.
 | `treefmt` | the house formatter settings (nixfmt, rustfmt + options, taplo) |
 | `default` | `rust` and `emacs` in one import |
 
+`flake.lib.mkEmacsPackage` is the recipe behind the Emacs part, for a flake that
+builds an upstream package with its own `pkgs` instead of importing the part
+(see [Building a package outside the part](#building-a-package-outside-the-part)).
+
 `treefmt` is separate because it needs `treefmt-nix`'s own flake module to be
 imported as well (order does not matter); import it only in repositories that
 use treefmt.
@@ -355,6 +359,39 @@ directory are read from `src` while the module evaluates, which is before any
 override exists, so they are not arguments of it. Set them in your flake, not
 through `.override`.
 
+### Building a package outside the part
+
+`flake.lib.mkEmacsPackage` is the same recipe, for a flake that builds an
+upstream package with its own `pkgs` instead of importing the part:
+
+```nix
+let
+  upstream = builtins.getFlake "github:nagy/tired/<rev>";
+in
+(common.lib.mkEmacsPackage {
+  inherit pkgs;
+  emacs = pkgs.emacs31; # optional, defaults to pkgs.emacs
+  src = upstream.outPath; # plain path or fetched source, not a derivation
+  name = "tired";
+  lastModifiedDate = upstream.lastModifiedDate; # the `-unstable-` date
+}).package
+```
+
+The arguments are the option values of `perSystem.nagy.emacs`, so the header
+parsing, the `;; NIX-EMACS-PROGRAM:` patches, the ERT run and the metadata rules
+are the same code. `packageRequires` defaults to `null`, which reads the main
+file's `Package-Requires` header and resolves each name in
+`packageRequiresScope` (default: the package set of `emacs`); pass a list to
+override it. `buildRequires` and `checkInputs` have no header field and arrive
+as derivations. `tests`, `lint` and `devShell` take the option attrsets and keep
+their defaults, including `tests.enable = null`, which still means "when
+`<src>/test` exists".
+
+The result is `{ package; lintCheck; devShell; }`. `package` is a
+`lib.makeOverridable` result like the part's, and the other two are only built
+when a caller names them, so a flake that wants the package alone pays nothing
+for the gate or the shell.
+
 ### Pinning a program held by a `defcustom`
 
 A program name in a `defcustom` needs no `postPatch`: annotate it, and the part
@@ -397,8 +434,9 @@ annotation.
 ## Things worth knowing
 
 - **The published flake has no inputs.** The root `flake.nix` exports the four
-  `flakeModules` and nothing else. `nix flake metadata` has no `Inputs:`
-  section, and a consumer's lock gets a `common` node with no children.
+  `flakeModules` and `flake.lib.mkEmacsPackage`, nothing else. `nix flake
+  metadata` has no `Inputs:` section, and a consumer's lock gets a `common`
+  node with no children.
   Everything that needs `pkgs` lives in `tests/flake.nix` instead.
 - **No nixpkgs import.** `perSystem.pkgs` is what flake-parts hands over from
   the consumer's `nixpkgs` input. A flake without that input sets
@@ -428,7 +466,8 @@ annotation.
 ## Repository layout
 
 ```text
-flake.nix           the published flake: no inputs, only flakeModules
+flake.nix           the published flake: no inputs, only flakeModules and flake.lib
+lib/mkEmacsPackage.nix  the Emacs recipe, shared by the part and flake.lib
 modules/*.nix       the parts themselves
 tests/flake.nix     the test harness: applies the parts to the fixtures
 tests/*/            fixtures (a single crate, a workspace, an Emacs package)

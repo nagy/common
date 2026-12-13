@@ -12,5 +12,9 @@
       emacs = ./modules/emacs.nix;
       treefmt = ./modules/treefmt.nix;
     };
+
+    # The recipe behind `perSystem.nagy.emacs`, for a consumer that builds an
+    # upstream package with its own `pkgs` instead of importing the part.
+    lib.mkEmacsPackage = import ./lib/mkEmacsPackage.nix;
   };
 }

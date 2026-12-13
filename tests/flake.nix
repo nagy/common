@@ -393,6 +393,25 @@
               touch $out
             '';
 
+          # The exported recipe reads `Package-Requires` when the caller names
+          # no dependencies, and resolves them in `packageRequiresScope`.
+          checks.emacs-lib-package-requires =
+            let
+              built = (import ../lib/mkEmacsPackage.nix) {
+                inherit pkgs;
+                src = ./emacs-shell-demo;
+                name = "shell-demo";
+                lastModifiedDate = "19700101000000";
+              };
+            in
+            assert lib.assertMsg (
+              built.package.packageRequires == [ pkgs.emacsPackages.magit-section ]
+            ) "the recipe did not resolve the header's Package-Requires in the given set";
+            pkgs.runCommand "emacs-lib-package-requires" { } ''
+              test -e ${built.package}
+              touch $out
+            '';
+
           # The `emacs` option reaches `melpaBuild` and the shared runner, read
           # off two derivations; the nested instance is never built.
           checks.emacs-option =

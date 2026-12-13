@@ -13,9 +13,10 @@ is for the person editing the modules.
 
 ## Layout
 
-- `flake.nix` — the published flake. Exports `flakeModules.{default,rust,emacs,treefmt}` and declares no inputs.
+- `flake.nix` — the published flake. Exports `flakeModules.{default,rust,emacs,treefmt}` and `lib.mkEmacsPackage`, and declares no inputs.
+- `lib/mkEmacsPackage.nix` — the Emacs recipe as a plain function: the option values come in, `{ package, lintCheck, devShell }` comes out. `modules/emacs.nix` and `flake.lib.mkEmacsPackage` both call it.
 - `modules/rust.nix` — `perSystem.nagy.rust`: crane packages, docs, tests, clippy, doctests, apps and devShell, plus the `workspace-members` guard.
-- `modules/emacs.nix` — `perSystem.nagy.emacs`: `melpaBuild` package, ERT in `checkPhase`, `checks.<attributeName>` and `checks.lint`, devShell.
+- `modules/emacs.nix` — `perSystem.nagy.emacs`: the option tree and the flake outputs, built by calling `lib/mkEmacsPackage.nix` with the option values.
 - `modules/treefmt.nix` — the formatter settings: nixfmt, rustfmt with its option string, taplo.
 - `modules/default.nix` — imports the Rust and the Emacs part and owns nothing else.
 - `tests/flake.nix` — the harness that applies the parts to the fixtures; the only place the test-only inputs live.
@@ -36,6 +37,7 @@ is for the person editing the modules.
 ## Architecture
 
 - Data flow: root `flake.nix` → `flakeModules.<part>` → the consumer's `flake-parts.lib.mkFlake` → `perSystem.nagy.<part>` options → packages, checks, apps, devShells. Nothing runs from this repository alone.
+- The Emacs recipe has a second entry point: `flake.lib.mkEmacsPackage` is the same file called directly with a consumer's `pkgs`, for a package built outside the part. The two paths must not diverge, which is why only one copy of the recipe exists.
 - A part reads nothing from the consumer. `pkgs` arrives as a `perSystem` argument, `craneLib` arrives as an option, and no `inputs` attribute is traversed, so this flake adds no input and nothing to `follows`.
 - The harness imports the parts by path (`../modules/default.nix`) rather than through the flake, because the root flake has no inputs to follow.
 
@@ -97,12 +99,16 @@ where being wrong is silent.
 
 ### emacs.nix
 
-Owns `nagy.emacs`, the `melpaBuild` call, the ERT `checkPhase` that globs
-`test/*-test.el`, `checks.<attributeName>` (the package itself, so the ERT run
-is in the gate), `checks.lint` (package-lint and checkdoc over the package and
-its tests) and the Emacs devShell. The unstable version suffix needs the
-consumer's commit date, which is read once at the top of the file from
-top-level module arguments.
+Owns `nagy.emacs` and the flake outputs. The `melpaBuild` call, the ERT
+`checkPhase` that globs `test/*-test.el`, `checks.lint` (package-lint and
+checkdoc over the package and its tests) and the Emacs devShell live in
+`lib/mkEmacsPackage.nix`, which the module calls with the option values and
+`flake.lib.mkEmacsPackage` calls with a consumer's `pkgs`. The unstable version
+suffix needs the consumer's commit date, which the module reads once at the top
+of the file from top-level module arguments and passes in as
+`lastModifiedDate`; the shared file cannot read it and defaults to the epoch.
+`treefmtWrapper` arrives the same way, from the module's `options ? treefmt`
+probe.
 
 `name` is the MELPA package; `attributeName` is the flake attribute the package
 and its check are published under, defaulting to `name`. The split exists
@@ -142,6 +148,14 @@ and the `;;; <file> --- <summary>` line from it. The `meta` options stay as
 overrides: a non-default value wins and skips the parse. Field names are
 matched case-insensitively (`lm-header` sets `case-fold-search t`, and
 package-build reads headers that way), the values are not.
+
+`Package-Requires` is read through the same route. `packageRequires = null`
+(the default in the shared file) means "take them from the header and resolve
+each name in `packageRequiresScope`": the part passes its option list instead,
+because the option tree already carries derivations, and a caller of
+`flake.lib.mkEmacsPackage` leaves it null so upstream's declaration is the only
+one. `buildRequires` and `checkInputs` stay arguments, because no Elisp header
+field names a build-only or non-Elisp input.
 
 It also owns the `;; NIX-EMACS-PROGRAM:` annotations: each line is resolved
 against the consumer's `pkgs`, and the result becomes a
@@ -238,6 +252,9 @@ their shell when it is there.
 - Define no checks, packages or fixtures at the root, for the same reason. They live under `tests/`.
 - Never import nixpkgs or crane from a module, and never read `inputs` there. A part that pinned its own would overrule the consumer's `follows`.
 - Never read the perSystem `self'` argument. It is built by transposing this flake's own outputs, so reading it re-enters evaluation; the commit date comes from top-level `self.sourceInfo` instead.
+- Keep `packageRequires = null` reading the `Package-Requires` header against `packageRequiresScope`, and pass an explicit list only where the header cannot be the source (the part's option tree). `buildRequires` and `checkInputs` stay arguments: they are not header fields.
+- Keep the Emacs recipe in `lib/mkEmacsPackage.nix` only. `modules/emacs.nix` may not restate it, and `flake.lib.mkEmacsPackage` must stay that same function: a second copy of the header parser or the annotation scan is the drift this layout prevents.
+- Keep `lib/mkEmacsPackage.nix` free of the module system. No `config`, no `options`, no `self`: the commit date, the `treefmt` wrapper and every option value are arguments, because only the module can read them.
 - Keep default-name claims as `mkDefault` (`packages.default`, `devShells.default`). A flake that enables both parts names the winner itself; a part that forces the name takes that choice away.
 - Do not move the treefmt settings into `rust.nix` or `emacs.nix`. Whether `options.treefmt` exists evaluates before a perSystem module builds its key structure, and the read recurses.
 - Feed every derivation of one target the identical `commonArgs`. Cargo fingerprints dependencies per invocation, so one differing argument silently recompiles the dependency graph inside every package and check.
@@ -278,7 +295,7 @@ their shell when it is there.
 
 ## Testing
 
-- The harness is the whole suite. A module change is correct when `nix flake check ./tests` passes, so a fix needs a fixture or a check that fails without it.
+- The harness is the whole suite. A module change is correct when `nix flake check ./tests` passes, so a fix needs a fixture or a check that fails without it. A change in `lib/mkEmacsPackage.nix` is a module change: the Emacs checks exercise it through the part.
 - Name a regression check after the defect it guards, as `checks.rust-workspace-version` does.
 - `checks.emacs-program-patch` reads the built package and fails when the annotation did not reach it. Keep it: the substitution is generated, so only a built artifact proves the pattern still matches.
 - `checks.emacs-malformed-annotation` guards the other direction of the same scan: a line carrying the marker in no accepted shape has to stop evaluation. It evaluates the fixture twice, once with the offending file filtered out and once with it in place, because `tryEval` cannot say why evaluation failed; without the control a broken fixture would pass the check on any defect. Keep both halves.
