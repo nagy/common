@@ -53,16 +53,17 @@
           default = { };
           description = ''
             Workspace members, as `{ <cargo package name> = <Cargo.toml>; }`.
-            Each member gets its own dependency derivation and its own set of
-            packages, checks and docs, because cargo fingerprints dependencies
-            per invocation: one shared dependency derivation would silently
-            recompile the whole graph inside every package.
+            Each member gets its own package and docs target, with its own
+            release dependency derivation: cargo fingerprints dependencies per
+            invocation, so one shared release dependency derivation would
+            recompile the graph inside every package. The workspace checks run
+            once over `--workspace` and share one dev dependency derivation.
 
             The keys are what becomes `-p <member>`, so they must be cargo
             package names, not directory names. `checks.workspace-members`
             compares them against the workspace cargo reports and fails the
             build when the two sets differ, which is how a member added to the
-            workspace anywhere gains its tests, clippy run and docs.
+            workspace anywhere gains its packages and docs.
           '';
         };
 
@@ -125,10 +126,11 @@
           type = lib.types.bool;
           default = true;
           description = ''
-            Run the member's test suite in the package's own check phase, in the
-            package's profile. The module derives `checks.<member>-tests` in the
-            debug profile either way, so a consumer that builds the package too
-            can turn this off and run the suite once, in the check.
+            Run the test suite in the package's own check phase, in the
+            package's profile. The workspace test check runs in the debug
+            profile either way, so a consumer that builds the package too can
+            turn this off and run the suite once, in the check. With it off the
+            package's release dependency derivation builds only the binary.
           '';
         };
 
@@ -163,11 +165,12 @@
             { my-cli = "cargoWithProfile test -p my-cli --test paints --locked -- --ignored"; }
           '';
           description = ''
-            Shell commands appended to a member's test check, keyed by member
-            name (by `pname` in a single-package repository), after the plain
-            suite has run. `cargoWithProfile` is in scope, so a second invocation
-            names the same profile and the same arguments, and the binary it runs
-            was already linked by the suite.
+            Shell commands appended after the test suite, keyed by member name
+            (by `pname` in a single-package repository). They run in the single
+            test check: the workspace test check runs every member's commands
+            after `cargo test --workspace`. `cargoWithProfile` is in scope, so a
+            second invocation names the same profile and the same arguments,
+            and the binary it runs was already linked by the suite.
           '';
         };
 
@@ -194,9 +197,9 @@
           default = null;
           description = ''
             Run a `cargo test --doc` check. `null` (the default) derives it
-            from the manifest directory: on when `<manifest>/src/lib.rs`
-            exists, off otherwise, because `cargo test --doc` fails on a
-            binary-only package with "no library targets found".
+            from the manifests: on when a target has `<manifest>/src/lib.rs`,
+            off otherwise, because `cargo test --doc` fails on a binary-only
+            package with "no library targets found".
           '';
         };
 
@@ -288,27 +291,69 @@
         }
         // lib.optionalAttrs (target.version != null) { inherit (target) version; };
 
-      # Checks build in the dev profile: a test binary gains nothing from LTO,
-      # and cargo keys artifacts on the profile, so a release cache answers no
-      # dev-profile request. `debug = 1` writes line tables only.
+      # Checks build in the dev profile: a test binary gains nothing from LTO.
+      # Debug info stays off: it slows the compile and grows the cached target
+      # archive, while panic messages still carry file and line.
       devEnv = {
         CARGO_PROFILE = "dev";
-        CARGO_PROFILE_DEV_DEBUG = "1";
-        CARGO_PROFILE_TEST_DEBUG = "1";
+        CARGO_PROFILE_DEV_DEBUG = "0";
+        CARGO_PROFILE_TEST_DEBUG = "0";
       };
+
+      workspaceCargoExtraArgs = lib.concatStringsSep " " (
+        [
+          "--locked"
+          "--workspace"
+        ]
+        ++ lib.optional (cfg.cargoExtraArgs != "") cfg.cargoExtraArgs
+      );
+
+      # The workspace checks share one dependency cache: per-member checks
+      # each resolve a different feature set and recompile the graph, while
+      # one `--workspace` invocation answers tests, clippy and doctests.
+      workspaceCheckArgs = {
+        inherit src;
+        inherit (cfg) buildInputs nativeBuildInputs;
+        cargoToml = singleManifest;
+        cargoExtraArgs = workspaceCargoExtraArgs;
+        pname = "workspace";
+        version = rootVersion;
+        env = cfg.env // devEnv;
+      };
+
+      workspaceDevArtifacts =
+        if cfg.members == { } then
+          null
+        else
+          cfg.craneLib.buildDepsOnly (
+            workspaceCheckArgs
+            // {
+              # `cargo check` caches clippy's metadata; `test --no-run` caches
+              # the test targets. `cargo build` would compile the graph again
+              # for artifacts the checks never consume.
+              buildPhaseCargoCommand = "cargoWithProfile check ${workspaceCargoExtraArgs} --all-targets";
+            }
+          );
 
       buildTarget =
         target:
         let
           args = commonArgs target;
 
-          checkArgs = args // {
-            env = args.env // devEnv;
-          };
-
-          cargoArtifacts = cfg.craneLib.buildDepsOnly args;
-
-          cargoArtifactsDev = cfg.craneLib.buildDepsOnly checkArgs;
+          # With the suite left to the check, the package needs only the
+          # artifacts of `cargo build`; the default dependency derivation
+          # would also check every target and build the test targets.
+          cargoArtifacts =
+            if cfg.testInPackage then
+              cfg.craneLib.buildDepsOnly args
+            else
+              cfg.craneLib.buildDepsOnly (
+                args
+                // {
+                  buildPhaseCargoCommand = "cargoWithProfile build ${args.cargoExtraArgs}";
+                  doCheck = false;
+                }
+              );
 
           package = cfg.craneLib.buildPackage (
             args
@@ -333,56 +378,96 @@
               meta.description = "API documentation";
             }
           );
-
-          tests = cfg.craneLib.cargoTest (
-            checkArgs
-            // {
-              cargoArtifacts = cargoArtifactsDev;
-              # crane's check phase ends with `runHook postCheck`, over the
-              # binary the suite linked.
-              postCheck = lib.attrByPath [ target.name ] "" cfg.extraCheckCommands;
-              meta.description = "${target.name} test suite";
-            }
-          );
-
-          # `--all-features` lints feature-gated code, which costs one dependency
-          # rebuild per lockfile change.
-          clippy = cfg.craneLib.cargoClippy (
-            checkArgs
-            // {
-              cargoArtifacts = cargoArtifactsDev;
-              cargoClippyExtraArgs = "--all-targets --all-features -- --deny warnings";
-              meta.description = "Clippy check";
-            }
-          );
-
-          doctests = cfg.craneLib.cargoDocTest (
-            checkArgs
-            // {
-              cargoArtifacts = cargoArtifactsDev;
-              meta.description = "Doctests";
-            }
-          );
-
-          runDoctests =
-            if cfg.doctests != null then
-              cfg.doctests
-            else
-              builtins.pathExists (builtins.dirOf target.manifest + "/src/lib.rs");
         in
         {
           inherit
             target
+            args
             package
             docs
-            tests
-            clippy
-            doctests
-            runDoctests
             ;
         };
 
       built = map buildTarget targets;
+
+      runDoctests =
+        target:
+        if cfg.doctests != null then
+          cfg.doctests
+        else
+          builtins.pathExists (builtins.dirOf target.manifest + "/src/lib.rs");
+
+      testsCheck =
+        checkArgs: description: postCheck:
+        cfg.craneLib.cargoTest (
+          checkArgs
+          // {
+            inherit postCheck;
+            doInstallCargoArtifacts = false;
+            meta.description = description;
+          }
+        );
+
+      # `--all-features` lints feature-gated code, which costs one dependency
+      # rebuild per lockfile change.
+      clippyCheck =
+        checkArgs: description:
+        cfg.craneLib.cargoClippy (
+          checkArgs
+          // {
+            cargoClippyExtraArgs = "--all-targets --all-features -- --deny warnings";
+            doInstallCargoArtifacts = false;
+            meta.description = description;
+          }
+        );
+
+      doctestsCheck =
+        checkArgs: description:
+        cfg.craneLib.cargoDocTest (
+          checkArgs
+          // {
+            doInstallCargoArtifacts = false;
+            meta.description = description;
+          }
+        );
+
+      singleTarget = lib.head targets;
+
+      singleCheckArgs =
+        let
+          base = commonArgs singleTarget;
+          checkBase = base // {
+            env = base.env // devEnv;
+          };
+        in
+        checkBase
+        // {
+          cargoArtifacts = cfg.craneLib.buildDepsOnly checkBase;
+        };
+
+      singleChecks = {
+        default = testsCheck singleCheckArgs "${singleTarget.name} test suite" (
+          lib.attrByPath [ singleTarget.name ] "" cfg.extraCheckCommands
+        );
+        clippy = clippyCheck singleCheckArgs "Clippy check";
+      }
+      // lib.optionalAttrs (runDoctests singleTarget) {
+        doctests = doctestsCheck singleCheckArgs "Doctests";
+      };
+
+      workspaceCheckArgsWithArtifacts = workspaceCheckArgs // {
+        cargoArtifacts = workspaceDevArtifacts;
+      };
+
+      workspaceChecks = {
+        tests = testsCheck workspaceCheckArgsWithArtifacts "Workspace test suite" (
+          lib.concatStringsSep "\n" (lib.attrValues cfg.extraCheckCommands)
+        );
+        clippy = clippyCheck workspaceCheckArgsWithArtifacts "Clippy check";
+      }
+      // lib.optionalAttrs (lib.any runDoctests targets) {
+        doctests = doctestsCheck workspaceCheckArgsWithArtifacts "Doctests";
+      };
 
       byName = map (t: {
         name = t.target.name;
@@ -444,17 +529,12 @@
               echo "" >&2
               echo "nagy.rust.members does not match the workspace cargo reports:" >&2
               echo "  '-' is listed by the flake but is no workspace member," >&2
-              echo "  '+' is a workspace member the flake does not list, so its tests," >&2
-              echo "      clippy run and docs would stay out of the gate." >&2
+              echo "  '+' is a workspace member the flake does not list, so its" >&2
+              echo "      packages and docs would stay out of the gate." >&2
               exit 1
             fi
             touch $out
           '';
-
-      # A single crate keeps `checks.default`; a workspace prefixes per member,
-      # so names cannot collide and no member hides behind a default.
-      checkName = t: suffix: if cfg.members == { } then suffix else "${t.target.name}-${suffix}";
-      testsCheckName = t: checkName t (if cfg.members == { } then "default" else "tests");
 
       hasTreefmt = options ? treefmt;
 
@@ -494,25 +574,7 @@
       };
 
       checks =
-        lib.listToAttrs (
-          lib.concatMap (
-            t:
-            [
-              {
-                name = testsCheckName t;
-                value = t.tests;
-              }
-              {
-                name = checkName t "clippy";
-                value = t.clippy;
-              }
-            ]
-            ++ lib.optional t.runDoctests {
-              name = checkName t "doctests";
-              value = t.doctests;
-            }
-          ) built
-        )
+        (if cfg.members == { } then singleChecks else workspaceChecks)
         // lib.optionalAttrs (cfg.members != { }) {
           workspace-members = membersCheck;
         };

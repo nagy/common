@@ -282,13 +282,20 @@
             touch $out
           '';
 
-          # The marker in the named member's output, and in no sibling's.
-          checks.rust-extra-check-commands = pkgs.runCommand "rust-extra-check-commands" { } ''
-            test -e ${workspace.checks.${system}.ws-core-tests}/extra-check-ran
-            test ! -e ${workspace.checks.${system}.ws-cli-tests}/extra-check-ran
-            test -e ${config.checks.default}/extra-check-ran
-            touch $out
-          '';
+          # The marker in the one workspace test check and in the single-crate
+          # test check; no per-member check survives to carry its own copy.
+          checks.rust-extra-check-commands =
+            assert lib.assertMsg (
+              workspace.checks.${system} ? tests
+            ) "the workspace test check is not named tests";
+            assert lib.assertMsg (
+              !(workspace.checks.${system} ? ws-core-tests)
+            ) "a per-member test check survived beside the workspace check";
+            pkgs.runCommand "rust-extra-check-commands" { } ''
+              test -e ${workspace.checks.${system}.tests}/extra-check-ran
+              test -e ${config.checks.default}/extra-check-ran
+              touch $out
+            '';
 
           # The switch moves the derivation, and the suite-on fixture builds.
           checks.rust-test-in-package = pkgs.runCommand "rust-test-in-package" { } ''
@@ -298,11 +305,26 @@
             touch $out
           '';
 
-          # `dev` in the checks, absent in the optimized package.
+          # `dev` with no debug info in the checks, absent in the optimized
+          # package, and every check a leaf that stores no cargo archive.
           checks.rust-check-profile = pkgs.runCommand "rust-check-profile" { } ''
-            grep -qF '"CARGO_PROFILE","dev"' ${config.checks.default.drvPath}
-            grep -qF '"CARGO_PROFILE","dev"' ${config.checks.clippy.drvPath}
-            ! grep -qF '"CARGO_PROFILE"' ${config.packages.rust-simple.drvPath}
+            grep -qF '("CARGO_PROFILE","dev")' ${config.checks.default.drvPath}
+            grep -qF '("CARGO_PROFILE_DEV_DEBUG","0")' ${config.checks.default.drvPath}
+            grep -qF '("CARGO_PROFILE","dev")' ${config.checks.clippy.drvPath}
+            grep -qF '("doInstallCargoArtifacts","")' ${config.checks.default.drvPath}
+            grep -qF '("doInstallCargoArtifacts","")' ${config.checks.clippy.drvPath}
+            grep -qF '("doInstallCargoArtifacts","")' ${config.checks.doctests.drvPath}
+            ! grep -qF '("CARGO_PROFILE"' ${config.packages.rust-simple.drvPath}
+            touch $out
+          '';
+
+          # With the suite left to the check, the release deps run only the
+          # package's `cargo build`: no check, no test targets.
+          checks.rust-package-deps = pkgs.runCommand "rust-package-deps" { } ''
+            deps=${config.packages.rust-simple.cargoArtifacts.drvPath}
+            grep -qF 'cargoWithProfile build --locked' "$deps"
+            ! grep -qF 'cargoWithProfile check' "$deps"
+            ! grep -qF '("doCheck","1")' "$deps"
             touch $out
           '';
 
