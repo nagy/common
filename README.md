@@ -87,8 +87,9 @@ That yields `packages.<crate>` (named from `Cargo.toml`), `packages.<crate>-doc`
 flake enables one part, `devShells.default`.
 
 A Cargo workspace lists its members and the binary that backs the defaults.
-Every member gets its own dependency derivation, because cargo fingerprints
-dependencies per invocation:
+Every member gets its own package and docs target, with its own release
+dependency derivation, because cargo fingerprints dependencies per invocation.
+The workspace checks run once over `--workspace` and share one dev cache:
 
 ```nix
 nagy.rust = {
@@ -104,12 +105,16 @@ nagy.rust = {
 ```
 
 The keys are cargo package names, not directory names: each one becomes the
-`-p <member>` of its derivations. The list stays hand-written, because the
-per-member derivations have to be keyed before a build exists, so
+`-p <member>` of its package derivations. The list stays hand-written, because
+the per-member packages have to be keyed before a build exists, so
 `checks.workspace-members` compares it against the workspace `cargo metadata`
 reports and fails the build when the two sets differ. Adding a crate to the
 workspace without adding it here is a red gate naming the crate, not a member
-whose tests and docs quietly stay out of it.
+whose package and docs quietly stay out of it.
+
+The workspace checks are `checks.tests`, `checks.clippy` and, when a member has
+a library target, `checks.doctests`. A single crate keeps `checks.default`,
+`checks.clippy` and `checks.doctests`.
 
 Native bindings go through the same data as before:
 

@@ -45,30 +45,47 @@ is for the person editing the modules.
 
 Owns the `nagy.rust` options and everything crane derives from them. A target is
 either the single root manifest or one workspace member; each target becomes a
-package, a `-doc` package and its checks.
+package and a `-doc` package. A single crate derives `checks.default`,
+`checks.clippy` and `checks.doctests`; a workspace derives one workspace check
+set: `checks.tests`, `checks.clippy` and `checks.doctests`, beside
+`checks.workspace-members`.
 
-`commonArgs` is the one place a cargo invocation is built. The dependency
-derivation, package, docs, tests, clippy and doctests all consume that same
-attribute set, and every per-target difference (the `-p <member>` argument, the
-inherited version) is resolved before it is called.
+`commonArgs` is the one place a cargo invocation is built. The per-target
+dependency derivation, package and docs all consume that same attribute set,
+and every per-target difference (the `-p <member>` argument, the inherited
+version) is resolved before it is called. The workspace checks use their own
+`--workspace` argument set so they can share one cache.
+
+A workspace check compiles the dependency graph once under `--workspace` and
+reuses that cache for tests, clippy and doctests; per-member checks would each
+resolve a different feature set and recompile the graph. The workspace dev
+cache runs `cargo check --all-targets` for clippy's metadata and `cargo test
+--no-run` for the test targets, skipping `cargo build` because that would compile
+the graph again for artifacts the checks do not consume. Checks are leaves, so
+they set `doInstallCargoArtifacts = false`: storing a target archive that no
+other derivation reads only costs compression time and disk space.
 
 Every check runs in the `dev` profile while the package and its docs keep the
-release one: a test binary gains nothing from link-time optimization, so the
-suite links in a fraction of the time and keeps line tables, and a shipped
-binary is optimized. cargo keys every artifact on its profile, so
-`cargoArtifactsDev` sits beside `cargoArtifacts`, built from `checkArgs`, which
-differs from `args` in `env` alone: a release cache answers no dev-profile
+release one: a test binary gains nothing from link-time optimization, and a
+shipped binary is optimized. Debug info stays off in the check profile: it
+slows the compile and grows the cached target archive, while panic messages still
+carry file and line. Cargo keys every artifact on its profile, so
+the workspace dev cache and the single-crate `cargoArtifactsDev` differ from the
+package's `cargoArtifacts` in `env`: a release cache answers no dev-profile
 request, and a flag or an input that drifted would silently recompile the graph
 inside every check.
 
 `testInPackage` reaches `buildPackage` as `doCheck`, which crane turns on by
-default. The part derives a test check either way, so a consumer that builds the
-package too can run the suite once, in the check.
+default. The part derives the test check either way, so a consumer that builds
+the package too can run the suite once, in the check. With it off, the package's
+release dependency derivation runs only `cargo build`: it skips the check and
+test targets the package never uses.
 
 `extraCheckCommands` reaches the test derivation as `postCheck`, keyed by member
-name, because crane ends its own check phase with `runHook postCheck`. A command
-that names an `#[ignore]`d test therefore runs on the binary the suite already
-linked, and no sibling's check carries it.
+name, because crane ends its own check phase with `runHook postCheck`. The
+single-crate check runs its own key; the workspace test check runs every key
+after `cargo test --workspace`, in attribute order. A command that names an
+`#[ignore]`d test therefore runs on the binary the suite already linked.
 
 `postInstall` is threaded into `buildPackage` alone, because the package is the
 only output that installs a binary: the doc tree, the tests and clippy have
@@ -84,18 +101,18 @@ joined value keeps both, so an interactive `cargo build` finds the `dlopen`ed
 libraries from the binary's own RUNPATH.
 
 `checks.workspace-members` is the part's only check about the flake rather than
-about a member. `members` is hand-written because the per-member derivations are
-keyed at evaluation time, and the workspace's real member set is a question only
-cargo can answer, in a build. The guard therefore compares the option's keys
-against `cargo metadata --no-deps` run in the already filtered `src`. Names, not
-paths, because the keys are what becomes `-p`: a key holding a directory name
-builds nothing and leaves the real package out of the gate. `--no-deps` keeps
-the run offline and lockfile-free, and the filtered source makes a member the
-cargo filter dropped fail here instead of building half a workspace. The
-mismatch is a failing build, not an evaluation error: evaluation knows only the
-expected set, and auto-detecting the members from the root manifest would mean
-reimplementing cargo's globs and its implicit path-dependency members in Nix,
-where being wrong is silent.
+about a member. `members` is hand-written because the package and doc
+derivations are keyed at evaluation time, and the workspace's real member set is
+a question only cargo can answer, in a build. The guard therefore compares the
+option's keys against `cargo metadata --no-deps` run in the already filtered
+`src`. Names, not paths, because the keys are what becomes `-p`: a key holding a
+directory name builds nothing and leaves the real package out of the gate.
+`--no-deps` keeps the run offline and lockfile-free, and the filtered source
+makes a member the cargo filter dropped fail here instead of building half a
+workspace. The mismatch is a failing build, not an evaluation error: evaluation
+knows only the expected set, and auto-detecting the members from the root
+manifest would mean reimplementing cargo's globs and its implicit path-dependency
+members in Nix, where being wrong is silent.
 
 ### emacs.nix
 
@@ -258,9 +275,12 @@ their shell when it is there.
 - Keep default-name claims as `mkDefault` (`packages.default`, `devShells.default`). A flake that enables both parts names the winner itself; a part that forces the name takes that choice away.
 - Do not move the treefmt settings into `rust.nix` or `emacs.nix`. Whether `options.treefmt` exists evaluates before a perSystem module builds its key structure, and the read recurses.
 - Feed every derivation of one target the identical `commonArgs`. Cargo fingerprints dependencies per invocation, so one differing argument silently recompiles the dependency graph inside every package and check.
+- Feed the workspace checks the identical `workspaceCheckArgs` and one workspace dev cache. A per-member cache cannot answer a `--workspace` check, and per-member checks each recompile the graph under their own feature set.
 - Keep the checks on the dev profile and the package on the release one. `CARGO_PROFILE` is the whole switch, and `cargoWithProfile` reads it inside the builder, so a check that lost it would compile the graph a second time or ship a debug binary.
-- Give every workspace member its own dependency derivation. One shared derivation compiles the whole graph once per member.
-- Key `members` by cargo package name, and keep `checks.workspace-members` in the gate. The keys are the `-p` argument of every member derivation, so a key that is a directory name builds nothing while the real package drops out of the gate; the guard is what turns that silent drift into a failing build.
+- Give every workspace package and docs target its own release dependency derivation. One shared release derivation compiles the whole graph once per member. The workspace checks are the exception: one `--workspace` dev derivation serves all of them.
+- Keep `doInstallCargoArtifacts = false` on checks. Nothing consumes a check's cargo archive, so compressing and installing it is pure cost.
+- Keep `testInPackage = false` package dependency derivations build-only. The test targets belong to the workspace test check; building them in the release cache is wasted work.
+- Key `members` by cargo package name, and keep `checks.workspace-members` in the gate. The keys are the `-p` argument of every package derivation, so a key that is a directory name builds nothing while the real package drops out of the gate; the guard is what turns that silent drift into a failing build.
 - Never add a repo-local `rustfmt.toml` or `rust-toolchain.toml`. The edition and the rustfmt options live in `modules/treefmt.nix`, and nixpkgs pins the compiler.
 - Never silence a byte-compile warning of the package under build. `turnCompilationWarningToError` stays on; only a noisy third-party package may be silenced.
 - Never hand-write a `substituteInPlace` for a `defcustom` holding a program name. Put `;; NIX-EMACS-PROGRAM: <defcustom> <pkgs attribute> [<binary>]` next to the defcustom, so the default string exists once and the flake stays free of the pattern.
@@ -313,7 +333,7 @@ their shell when it is there.
 - `checks.rust-post-install` guards `postInstall`: the package installs the hook's output and the doc tree stays untouched.
 - `checks.rust-shell-flags` guards the `RUSTFLAGS` join in the devShell: the fixture names a flag and a library path, and the shell derivation has to carry both. Keep it: a plain `//` merge leaves a green gate and a shell whose binaries lose their RUNPATH.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.
-- `checks.rust-extra-check-commands` guards `extraCheckCommands`. The marker has to land in the test output of the member the option names, in both the workspace and the single-package shape, and in no sibling's check; the fixture writes it into `$out`, so an option that stopped reaching `postCheck` leaves the file out.
-- `checks.rust-test-in-package` guards `testInPackage`. `doCheck` never shows up as a derivation attribute, so the guard compares the drv paths of the same fixture with the switch on and off, and builds the one with the suite left on.
-- `checks.rust-check-profile` guards the profile split by reading the two derivations: `CARGO_PROFILE=dev` in the test and clippy checks, and no `CARGO_PROFILE` in the package, which ships optimized. Keep it: a check that lost the variable would still pass, only slower.
+- `checks.rust-extra-check-commands` guards `extraCheckCommands`: the workspace marker lands in `checks.tests`, the single-crate marker in `checks.default`, and no per-member test check survives beside them. The fixture writes it into `$out`, so an option that stopped reaching `postCheck` leaves the file out.
+- `checks.rust-test-in-package` guards `testInPackage`. `doCheck` never shows up as a derivation attribute, so the guard compares the drv paths of the same fixture with the switch on and off, and builds the one with the suite left on. `checks.rust-package-deps` reads the release dependency derivation of the off fixture and checks it only runs `cargo build`.
+- `checks.rust-check-profile` guards the profile split and check leaves by reading the derivations: `CARGO_PROFILE=dev`, no debug info and `doInstallCargoArtifacts` off in the checks, and no `CARGO_PROFILE` in the package, which ships optimized. Keep it: a check that lost these would still pass, only slower.
 - `checks.rust-workspace-members` guards the `workspace-members` guard: the names it compares against cargo come from its `wanted` file, and a second nested evaluation with a member missing from the list has to change that file. The failing direction itself cannot be built here — a failing derivation cannot be an input of a passing check — so the guard's own comparison is exercised by hand (`members` with a member dropped, `nix build .#checks.<system>.workspace-members`, expect the diff in the log).
