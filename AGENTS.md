@@ -56,6 +56,12 @@ and every per-target difference (the `-p <member>` argument, the inherited
 version) is resolved before it is called. The workspace checks use their own
 `--workspace` argument set so they can share one cache.
 
+`cargoVendorPatches` keys unified diffs by crate `<name>-<version>`. When
+non-empty, one `craneLib.vendorCargoDeps` tree with
+`overrideVendorCargoPackage` is built and passed as `cargoVendorDir` to both
+`commonArgs` and `workspaceCheckArgs`; the lockfile and `--locked` stay
+unchanged because only the vendored crate source carries the patch.
+
 A workspace check compiles the dependency graph once under `--workspace` and
 reuses that cache for tests, clippy and doctests; per-member checks would each
 resolve a different feature set and recompile the graph. The workspace dev

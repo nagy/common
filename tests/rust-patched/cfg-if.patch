@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -35,5 +35,8 @@
+ #![cfg_attr(test, allow(unexpected_cfgs))] // we test with features that do not exist
+ 
++/// Marker proving the vendored-source patch reached this crate.
++pub const PATCHED: bool = true;
++
+ /// The main macro provided by this crate. See crate documentation for more
+ /// information.
+ #[macro_export]

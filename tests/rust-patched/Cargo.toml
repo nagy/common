@@ -1,0 +1,10 @@
+[package]
+name = "rust-patched"
+version = "0.1.0"
+edition = "2024"
+description = "Fixture crate for patched vendored dependencies"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+cfg-if = "1.0.5"

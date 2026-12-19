@@ -201,6 +201,23 @@
               };
           };
 
+          # A registry crate whose source gains a symbol only the patch adds.
+          patched = flake-parts.lib.mkFlake { inherit inputs; } {
+            imports = [ ../modules/rust.nix ];
+            systems = [ system ];
+
+            perSystem =
+              { pkgs, ... }:
+              {
+                nagy.rust = {
+                  enable = true;
+                  src = ./rust-patched;
+                  craneLib = crane.mkLib pkgs;
+                  cargoVendorPatches."cfg-if-1.0.5" = [ ./rust-patched/cfg-if.patch ];
+                };
+              };
+          };
+
           # One member missing: the shape `checks.workspace-members` exists to
           # catch. Evaluated, never built, because the guard is meant to fail.
           driftWorkspace = flake-parts.lib.mkFlake { inherit inputs; } {
@@ -325,6 +342,13 @@
             grep -qF 'cargoWithProfile build --locked' "$deps"
             ! grep -qF 'cargoWithProfile check' "$deps"
             ! grep -qF '("doCheck","1")' "$deps"
+            touch $out
+          '';
+
+          # A patched vendored crate adds a symbol the upstream source lacks,
+          # so only a build whose vendor tree carries the patch can pass.
+          checks.rust-cargo-vendor-patch = pkgs.runCommand "rust-cargo-vendor-patch" { } ''
+            test "$(${patched.packages.${system}.rust-patched}/bin/rust-patched)" = true
             touch $out
           '';
 

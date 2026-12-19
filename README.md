@@ -116,6 +116,22 @@ The workspace checks are `checks.tests`, `checks.clippy` and, when a member has
 a library target, `checks.doctests`. A single crate keeps `checks.default`,
 `checks.clippy` and `checks.doctests`.
 
+To patch a registry dependency without vendoring its source in the repository,
+list the unified diff under `cargoVendorPatches`, keyed by the crate's
+`<name>-<version>` from `Cargo.lock`:
+
+```nix
+nagy.rust = {
+  enable = true;
+  src = ./.;
+  craneLib = crane.mkLib pkgs;
+  cargoVendorPatches."vello-0.12.1" = [ ./nix/patches/vello.patch ];
+};
+```
+
+The patch runs at the extracted crate root before Cargo compiles it, so
+`Cargo.lock`, `--locked` and dependency hashes stay unchanged.
+
 Native bindings go through the same data as before:
 
 ```nix

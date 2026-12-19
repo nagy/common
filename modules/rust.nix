@@ -158,6 +158,21 @@
           '';
         };
 
+        cargoVendorPatches = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.listOf lib.types.path);
+          default = { };
+          example = lib.literalExpression ''
+            { "crate-name-1.2.3" = [ ./patches/crate-name.patch ]; }
+          '';
+          description = ''
+            Patches applied to vendored registry crates, keyed by
+            `<name>-<version>` from `Cargo.lock`. Each value is a list of
+            unified diffs applied at the extracted crate root. Crane patches
+            the source before Cargo sees it, so `Cargo.lock` and `--locked`
+            stay unchanged and no vendored source enters the repository.
+          '';
+        };
+
         extraCheckCommands = lib.mkOption {
           type = lib.types.attrsOf lib.types.lines;
           default = { };
@@ -275,6 +290,32 @@
 
       src = if cfg.cleanSource then cfg.craneLib.cleanCargoSource cfg.src else cfg.src;
 
+      # One patched vendor tree shared by every member and every derivation,
+      # so the lockfile stays untouched and Cargo sees the patches under the
+      # same `--locked` graph.
+      vendorCargoDir =
+        if cfg.cargoVendorPatches == { } then
+          null
+        else
+          cfg.craneLib.vendorCargoDeps {
+            inherit src;
+            overrideVendorCargoPackage =
+              p: drv:
+              let
+                patches = cfg.cargoVendorPatches."${p.name}-${p.version}" or [ ];
+              in
+              if patches == [ ] then
+                drv
+              else
+                drv.overrideAttrs (old: {
+                  patches = (old.patches or [ ]) ++ patches;
+                });
+          };
+
+      vendorCargoArgs = lib.optionalAttrs (vendorCargoDir != null) {
+        cargoVendorDir = vendorCargoDir;
+      };
+
       # One cargo invocation per target: identical arguments or cargo
       # recompiles the graph inside every package.
       commonArgs =
@@ -289,7 +330,8 @@
             ++ lib.optional (cfg.cargoExtraArgs != "") cfg.cargoExtraArgs
           );
         }
-        // lib.optionalAttrs (target.version != null) { inherit (target) version; };
+        // lib.optionalAttrs (target.version != null) { inherit (target) version; }
+        // vendorCargoArgs;
 
       # Checks build in the dev profile: a test binary gains nothing from LTO.
       # Debug info stays off: it slows the compile and grows the cached target
@@ -319,7 +361,8 @@
         pname = "workspace";
         version = rootVersion;
         env = cfg.env // devEnv;
-      };
+      }
+      // vendorCargoArgs;
 
       workspaceDevArtifacts =
         if cfg.members == { } then
