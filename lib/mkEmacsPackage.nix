@@ -26,7 +26,8 @@
   treefmtWrapper ? null,
 }:
 let
-  commitDate = "${builtins.substring 0 4 lastModifiedDate}-${
+  # Version metadata, not a dependency: drop the source-tree mark.
+  commitDate = builtins.unsafeDiscardStringContext "${builtins.substring 0 4 lastModifiedDate}-${
     builtins.substring 4 2 lastModifiedDate
   }-${builtins.substring 6 2 lastModifiedDate}";
 
