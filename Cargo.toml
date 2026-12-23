@@ -8,10 +8,23 @@ default-members = ["crates/common-nix-store"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.95"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/nagy/common"
 publish = false
+
+[workspace.dependencies]
+derive_more = { version = "2", features = ["display", "error", "from"] }
+# Store-path construction and single-file NAR framing. Only the path and NAR
+# features: signing and narinfo metadata are not needed.
+hallmark = { version = "1.1.0", default-features = false, features = [
+  "store_path",
+  "nar",
+] }
+memmap2 = "0.9"
+rayon = "1"
+sha2 = "0.11"
+tracing = "0.1"
 
 [workspace.lints.rust]
 missing_copy_implementations = "warn"

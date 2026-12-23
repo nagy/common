@@ -28,8 +28,15 @@
       systems = [ "x86_64-linux" ];
 
       perSystem =
-        { pkgs, ... }:
         {
+          lib,
+          pkgs,
+          ...
+        }:
+        {
+          # The format check covers the repository, not only this nested flake.
+          treefmt.projectRoot = lib.cleanSource ../.;
+
           nagy.rust = {
             enable = true;
             # The Cargo workspace sits at the repository root; this flake is a
