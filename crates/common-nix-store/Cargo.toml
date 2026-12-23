@@ -1,0 +1,12 @@
+[package]
+name = "common-nix-store"
+version.workspace = true
+description = "Nix store cache primitives and digest helpers shared by the house Rust crates"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

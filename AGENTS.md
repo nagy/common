@@ -4,7 +4,8 @@
 
 `common` holds the flake-parts modules that every other repository of mine
 imports instead of copying: the house Rust build on crane, the house Emacs Lisp
-build on `melpaBuild`, and the shared treefmt settings. Nix with flakes, no
+build on `melpaBuild`, and the shared treefmt settings. It also holds the Cargo
+workspace of shared Rust crates (`common-nix-store`). Nix with flakes, no
 nixpkgs floor of its own — the consumer's `pkgs` is what the parts see. License:
 AGPL-3.0-or-later.
 
@@ -14,6 +15,8 @@ is for the person editing the modules.
 ## Layout
 
 - `flake.nix` — the published flake. Exports `flakeModules.{default,rust,emacs,treefmt}` and `lib.mkEmacsPackage`, and declares no inputs.
+- `Cargo.toml`, `Cargo.lock`, `crates/` — the shared Rust workspace; its first member is `crates/common-nix-store/`.
+- `rust/flake.nix` — the build flake for the shared Rust workspace, with its own inputs and the house Rust and treefmt parts. Reference it as `<repo>?dir=rust`; the root flake stays input-free.
 - `lib/mkEmacsPackage.nix` — the Emacs recipe as a plain function: the option values come in, `{ package, lintCheck, devShell }` comes out. `modules/emacs.nix` and `flake.lib.mkEmacsPackage` both call it.
 - `modules/rust.nix` — `perSystem.nagy.rust`: crane packages, docs, tests, clippy, doctests, apps and devShell, plus the `workspace-members` guard.
 - `modules/emacs.nix` — `perSystem.nagy.emacs`: the option tree and the flake outputs, built by calling `lib/mkEmacsPackage.nix` with the option values.
@@ -30,9 +33,10 @@ is for the person editing the modules.
 
 ## Build and test
 
-- `nix flake check ./tests` — the gate. Run it before done.
+- `nix flake check ./tests` — the gate for the flake parts. Run it before done.
 - `nix build ./tests` — the single-crate fixture only, for a fast loop.
 - `nix run ./tests#formatter.x86_64-linux` — treefmt. `nix fmt ./tests` cannot work: Nix drops the `?dir=` part of a directory flake for that command, so the formatter app is the entry point.
+- `cd rust && nix flake check` — the gate for the shared Rust workspace (`cargo test` runs inside `nix develop` in that directory).
 
 ## Architecture
 
