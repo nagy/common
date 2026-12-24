@@ -3,12 +3,13 @@
 //! Cache keys, content hashes and store addresses all carry a [`Digest`];
 //! lowercase hex is only its display and parse form.
 
-use std::{fmt, str::FromStr};
+use std::str::FromStr;
 
-use derive_more::{Display, Error};
+use derive_more::{Display, Error, From};
 
 /// A SHA-256 digest in binary form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Display, From)]
+#[display("{}", hex_digest(_0))]
 pub struct Digest([u8; 32]);
 
 impl Digest {
@@ -22,18 +23,6 @@ impl Digest {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
-    }
-}
-
-impl From<[u8; 32]> for Digest {
-    fn from(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-}
-
-impl fmt::Display for Digest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&hex_digest(&self.0))
     }
 }
 

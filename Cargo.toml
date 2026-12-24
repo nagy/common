@@ -14,7 +14,13 @@ repository = "https://github.com/nagy/common"
 publish = false
 
 [workspace.dependencies]
-derive_more = { version = "2", features = ["display", "error", "from"] }
+derive_more = { version = "2", features = [
+  "as_ref",
+  "debug",
+  "display",
+  "error",
+  "from",
+] }
 # Store-path construction and single-file NAR framing. Only the path and NAR
 # features: signing and narinfo metadata are not needed.
 hallmark = { version = "1.1.0", default-features = false, features = [

@@ -6,7 +6,7 @@
 //! is reported once with the consumer's own disable-switch hint, because the
 //! usual cause is a configuration mistake rather than a transient failure.
 
-use std::{fmt, sync::Once};
+use std::sync::Once;
 
 use tracing::{error, warn};
 
@@ -16,21 +16,14 @@ use crate::{
 };
 
 /// A best-effort cache handle over one store.
+#[derive(derive_more::Debug)]
 pub struct Cache {
     store: Store,
     disable_hint: Option<String>,
+    #[debug(skip)]
     unusable_warned: Once,
+    #[debug(skip)]
     write_warned: Once,
-}
-
-impl fmt::Debug for Cache {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Cache")
-            .field("store", &self.store)
-            .field("disable_hint", &self.disable_hint)
-            .finish_non_exhaustive()
-    }
 }
 
 impl Cache {

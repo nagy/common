@@ -185,9 +185,10 @@ impl<'a> Archive<'a> {
 
 /// Why a write did not happen.
 #[cfg(unix)]
-#[derive(Debug)]
+#[derive(Debug, derive_more::From)]
 enum Failure {
     /// The connection or a message exchange failed.
+    #[from]
     Io(io::Error),
     /// The daemon does not speak protocol 1.18.
     Protocol,
@@ -207,13 +208,6 @@ impl Failure {
                 message,
             },
         }
-    }
-}
-
-#[cfg(unix)]
-impl From<io::Error> for Failure {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
     }
 }
 

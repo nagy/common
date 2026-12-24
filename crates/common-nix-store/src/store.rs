@@ -26,7 +26,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use derive_more::{Display, Error};
+use derive_more::{AsRef, Display, Error};
 use hallmark::store_path::{StoreDir, StorePath as HallmarkStorePath};
 use memmap2::Mmap;
 
@@ -92,7 +92,9 @@ pub enum InvalidEntryName {
 }
 
 /// A validated Nix store entry name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Display, AsRef)]
+#[display("{_0}")]
+#[as_ref(str)]
 pub struct EntryName(String);
 
 impl EntryName {
@@ -157,18 +159,6 @@ impl EntryName {
     }
 }
 
-impl std::fmt::Display for EntryName {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for EntryName {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
 const fn is_name_byte(byte: u8) -> bool {
     matches!(
         byte,
@@ -177,7 +167,9 @@ const fn is_name_byte(byte: u8) -> bool {
 }
 
 /// A validated store path.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Display, AsRef)]
+#[display("{_0}")]
+#[as_ref(str)]
 pub struct StorePath(HallmarkStorePath);
 
 impl StorePath {
@@ -191,18 +183,6 @@ impl StorePath {
     #[must_use]
     pub fn as_path(&self) -> &Path {
         Path::new(self.0.as_str())
-    }
-}
-
-impl std::fmt::Display for StorePath {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0.as_str())
-    }
-}
-
-impl AsRef<str> for StorePath {
-    fn as_ref(&self) -> &str {
-        self.0.as_str()
     }
 }
 
@@ -391,16 +371,10 @@ impl Store {
 }
 
 /// A cache entry mapped read-only.
+#[derive(derive_more::Debug, AsRef)]
+#[debug("Mapping {{ len: {} }}", _0.len())]
+#[as_ref([u8])]
 pub struct Mapping(Mmap);
-
-impl std::fmt::Debug for Mapping {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Mapping")
-            .field("len", &self.0.len())
-            .finish()
-    }
-}
 
 impl Mapping {
     /// The mapped bytes.
@@ -421,12 +395,6 @@ impl Mapping {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-}
-
-impl AsRef<[u8]> for Mapping {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
     }
 }
 

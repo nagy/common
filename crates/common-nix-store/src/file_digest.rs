@@ -26,7 +26,7 @@ use std::{
     },
 };
 
-use derive_more::{Display, Error};
+use derive_more::{Display, Error, From};
 use rayon::prelude::*;
 use sha2::{Digest as _, Sha256};
 
@@ -49,10 +49,11 @@ const ENTRY_LEN: usize = 64;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Why a file set could not be digested.
-#[derive(Debug, Display, Error)]
+#[derive(Debug, Display, Error, From)]
 pub enum FileDigestError {
     /// A file could not be fingerprinted.
     #[display("{source}")]
+    #[from]
     Fingerprint {
         /// The underlying fingerprint error.
         #[error(source)]
@@ -76,12 +77,6 @@ pub enum FileDigestError {
         #[error(source)]
         source: std::io::Error,
     },
-}
-
-impl From<FingerprintError> for FileDigestError {
-    fn from(source: FingerprintError) -> Self {
-        Self::Fingerprint { source }
-    }
 }
 
 /// One memo entry: the stamps a digest was computed under, and the digest.
