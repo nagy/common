@@ -103,12 +103,23 @@ nothing to finish, so an install hook there would only add a phase that does
 nothing. Tools the snippet needs travel in `nativeBuildInputs`, which the
 dependency derivation gets too.
 
+`targetCpu` is resolved once: an explicit option value wins, then
+`stdenv.hostPlatform.gcc.arch` on x86_64 Linux, then the `x86-64-v3` fallback;
+other platforms get no automatic flag. `envWithRustFlags` appends
+`-C target-cpu=...` to `env.RUSTFLAGS` for `commonArgs` and
+`workspaceCheckArgs`, so every derivation sharing a cargo cache sees the same
+flags. Only Rust follows the option: C/C++ uses cc-wrapper's `gcc.arch`, and
+builder capability is declared by `gcc.arch`'s automatic `gccarch-<arch>`
+system feature. Setting `RUSTFLAGS` shadows Cargo target-config rustflags;
+keep it on this one merge path.
+
 The devShell joins `RUSTFLAGS` instead of letting `env` replace it. A table merge
 replaces the whole string, so a consumer that names a linker would silently drop
-the rpath beside it and fall back on `LD_LIBRARY_PATH`, which only the shell
-carries: a binary built there then breaks the moment it is run elsewhere. The
-joined value keeps both, so an interactive `cargo build` finds the `dlopen`ed
-libraries from the binary's own RUNPATH.
+the rpath or architecture flag beside it and fall back on `LD_LIBRARY_PATH`,
+which only the shell carries: a binary built there then breaks the moment it is
+run elsewhere. The joined value keeps all of them, so an interactive `cargo
+build` finds the `dlopen`ed libraries from the binary's own RUNPATH and targets
+the same CPU as the package.
 
 `checks.workspace-members` is the part's only check about the flake rather than
 about a member. `members` is hand-written because the package and doc
@@ -341,7 +352,8 @@ their shell when it is there.
 - `greeting-demo-script-test.el` is the guard for the shebang patch: the fixture's `hello-script` carries `#!/usr/bin/env bash` and a `[[`, so the ERT run fails in the sandbox without `patchShebangs` in the phase and passes with it. Keep both halves; the script alone proves nothing and the test alone proves nothing.
 - A new option needs a consumer in a fixture plus a check that reads the resulting derivation, not only evaluation.
 - `checks.rust-post-install` guards `postInstall`: the package installs the hook's output and the doc tree stays untouched.
-- `checks.rust-shell-flags` guards the `RUSTFLAGS` join in the devShell: the fixture names a flag and a library path, and the shell derivation has to carry both. Keep it: a plain `//` merge leaves a green gate and a shell whose binaries lose their RUNPATH.
+- `checks.rust-shell-flags` guards the `RUSTFLAGS` join in the devShell: the fixture names a flag and a library path, and the shell derivation has to carry the rpath, the consumer flag and the architecture flag. Keep it: a plain `//` merge leaves a green gate and a shell whose binaries lose their RUNPATH.
+- `checks.rust-target-cpu` guards the architecture resolution: the v3 fallback reaches packages, docs, checks and workspace derivations, while nixpkgs `gcc.arch`, the `targetCpu` option and the `"x86-64"` baseline override it. It reads `RUSTFLAGS` off the derivations without building the nested `gcc.arch` package sets, whose stdenv derivations require the newer CPU feature.
 - `tests/rust-workspace` runs in a nested `mkFlake` because a workspace and a single crate cannot share one `perSystem`; its checks are gathered into `checks.rust-workspace` through a `linkFarm`.
 - `checks.rust-extra-check-commands` guards `extraCheckCommands`: the workspace marker lands in `checks.tests`, the single-crate marker in `checks.default`, and no per-member test check survives beside them. The fixture writes it into `$out`, so an option that stopped reaching `postCheck` leaves the file out.
 - `checks.rust-test-in-package` guards `testInPackage`. `doCheck` never shows up as a derivation attribute, so the guard compares the drv paths of the same fixture with the switch on and off, and builds the one with the suite left on. `checks.rust-package-deps` reads the release dependency derivation of the off fixture and checks it only runs `cargo build`.

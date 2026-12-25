@@ -116,6 +116,40 @@ The workspace checks are `checks.tests`, `checks.clippy` and, when a member has
 a library target, `checks.doctests`. A single crate keeps `checks.default`,
 `checks.clippy` and `checks.doctests`.
 
+### Rust target architecture
+
+On `x86_64-linux` the part compiles Rust with `-C target-cpu=x86-64-v3` unless
+the consumer configures another architecture. Setting `gcc.arch` on the
+`pkgs` passed to the part overrides that fallback; the same value reaches
+cc-wrapper's `-march`, so C/C++ code inside the build follows it too. In a
+flake-parts flake that means instantiating `pkgs` with `localSystem`:
+
+```nix
+perSystem = { system, ... }: {
+  _module.args.pkgs = import inputs.nixpkgs {
+    localSystem = {
+      inherit system;
+      gcc.arch = "znver4"; # or x86-64-v4, x86-64-v3, ...
+    };
+  };
+};
+```
+
+On NixOS `nixpkgs.hostPlatform.gcc.arch` configures the NixOS package set; a
+flake's `perSystem.pkgs` still needs the `localSystem` form unless it reuses
+that set. For one flake that needs a different target, set the option:
+
+```nix
+nagy.rust = {
+  targetCpu = "x86-64-v4"; # "x86-64" is the portable baseline
+};
+```
+
+`null` (the default) keeps the resolution above. `targetCpu` only changes Rust
+compilation; the prebuilt Rust standard library stays at its baseline. Builder
+CPU capability is declared through nixpkgs `gcc.arch`, which adds the matching
+`gccarch-<arch>` required system feature.
+
 To patch a registry dependency without vendoring its source in the repository,
 list the unified diff under `cargoVendorPatches`, keyed by the crate's
 `<name>-<version>` from `Cargo.lock`:

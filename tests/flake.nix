@@ -218,6 +218,49 @@
               };
           };
 
+          # nixpkgs-configured architecture wins over the x86-64-v3 fallback.
+          gccArchitecture = flake-parts.lib.mkFlake { inherit inputs; } {
+            imports = [ ../modules/rust.nix ];
+            systems = [ system ];
+
+            perSystem =
+              { pkgs, ... }:
+              {
+                _module.args.pkgs = import inputs.nixpkgs {
+                  localSystem = {
+                    system = "x86_64-linux";
+                    gcc.arch = "znver4";
+                  };
+                };
+                nagy.rust = {
+                  enable = true;
+                  src = ./rust-simple;
+                  craneLib = crane.mkLib pkgs;
+                };
+              };
+          };
+
+          cpuFixture =
+            targetCpu:
+            flake-parts.lib.mkFlake { inherit inputs; } {
+              imports = [ ../modules/rust.nix ];
+              systems = [ system ];
+
+              perSystem =
+                { pkgs, ... }:
+                {
+                  nagy.rust = {
+                    enable = true;
+                    src = ./rust-simple;
+                    craneLib = crane.mkLib pkgs;
+                    inherit targetCpu;
+                  };
+                };
+            };
+
+          explicitCpu = cpuFixture "x86-64-v4";
+          baselineCpu = cpuFixture "x86-64";
+
           # One member missing: the shape `checks.workspace-members` exists to
           # catch. Evaluated, never built, because the guard is meant to fail.
           driftWorkspace = flake-parts.lib.mkFlake { inherit inputs; } {
@@ -247,7 +290,7 @@
             # mkShell rejects an `env` attribute also passed as a derivation
             # argument.
             env.LD_LIBRARY_PATH = "";
-            # A flag and a library path, for `checks.rust-shell-flags`.
+            # A flag and a library path, for the RUSTFLAGS join checks.
             buildInputs = [ pkgs.zlib ];
             env.RUSTFLAGS = "-C debuginfo=1";
             # The installed hook, for `checks.rust-post-install`.
@@ -355,12 +398,49 @@
           # The gate evaluates the shell and never builds it.
           checks.rust-shell = config.devShells.rust;
 
-          # A table merge would keep `debuginfo=1` and drop the rpath.
+          # A table merge would keep `debuginfo=1` and drop the rpath or the
+          # architecture flag.
           checks.rust-shell-flags = pkgs.runCommand "rust-shell-flags" { } ''
             grep -qF -- '-Wl,-rpath' ${config.devShells.rust.drvPath}
             grep -qF -- 'debuginfo=1' ${config.devShells.rust.drvPath}
+            grep -qF -- 'target-cpu=x86-64-v3' ${config.devShells.rust.drvPath}
             touch $out
           '';
+
+          # The v3 fallback reaches every shared derivation; nixpkgs gcc.arch
+          # and the targetCpu option override it, and "x86-64" opts out.
+          checks.rust-target-cpu =
+            let
+              v3 = "target-cpu=x86-64-v3";
+              has = drv: flag: lib.hasInfix flag drv.RUSTFLAGS;
+              carries =
+                name: drv: flag:
+                lib.assertMsg (has drv flag) "rust-target-cpu: ${name} lacks ${flag}: ${drv.RUSTFLAGS}";
+              omits =
+                name: drv: flag:
+                lib.assertMsg (!(has drv flag)) "rust-target-cpu: ${name} unexpectedly carries ${flag}";
+            in
+            assert carries "rust-simple" config.packages.rust-simple v3;
+            assert carries "rust-simple-doc" config.packages.rust-simple-doc v3;
+            assert carries "checks.default" config.checks.default v3;
+            assert carries "checks.clippy" config.checks.clippy v3;
+            assert carries "checks.doctests" config.checks.doctests v3;
+            assert carries "checks.default" config.checks.default "debuginfo=1";
+            assert carries "workspace ws-core" workspace.packages.${system}.ws-core v3;
+            assert carries "workspace tests" workspace.checks.${system}.tests v3;
+            assert carries "workspace clippy" workspace.checks.${system}.clippy v3;
+            assert carries "gcc.arch" gccArchitecture.packages.${system}.rust-simple "target-cpu=znver4";
+            assert omits "gcc.arch" gccArchitecture.packages.${system}.rust-simple v3;
+            assert carries "targetCpu override" explicitCpu.packages.${system}.rust-simple
+              "target-cpu=x86-64-v4";
+            assert omits "targetCpu override" explicitCpu.packages.${system}.rust-simple v3;
+            assert carries "baseline targetCpu" baselineCpu.packages.${system}.rust-simple "target-cpu=x86-64";
+            assert omits "baseline targetCpu" baselineCpu.packages.${system}.rust-simple v3;
+            assert omits "baseline targetCpu" baselineCpu.packages.${system}.rust-simple "target-cpu=x86-64-v4";
+            pkgs.runCommand "rust-target-cpu" { } ''
+              touch $out
+            '';
+
           checks.emacs-shell = config.devShells.emacs;
           # Both parts claim it with `mkDefault`; this proves the pick resolves.
           checks.dev-shell-default = config.devShells.default;

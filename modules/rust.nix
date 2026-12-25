@@ -106,6 +106,21 @@
           '';
         };
 
+        targetCpu = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "znver4";
+          description = ''
+            Rust `-C target-cpu` value for every crate and dependency
+            compilation unit, and for the devShell. `null` uses the
+            nixpkgs-configured `stdenv.hostPlatform.gcc.arch` when set,
+            otherwise `x86-64-v3` on x86_64 Linux. The built binaries then
+            require that CPU level; set `"x86-64"` for the portable baseline.
+            Only Rust is affected: C/C++ code follows nixpkgs `gcc.arch`
+            through cc-wrapper.
+          '';
+        };
+
         postInstall = lib.mkOption {
           type = lib.types.lines;
           default = "";
@@ -252,6 +267,27 @@
     let
       cfg = config.nagy.rust;
 
+      targetCpu =
+        if cfg.targetCpu != null then
+          cfg.targetCpu
+        else if !(pkgs.stdenv.hostPlatform.isx86_64 && pkgs.stdenv.hostPlatform.isLinux) then
+          null
+        else
+          pkgs.stdenv.hostPlatform.gcc.arch or "x86-64-v3";
+
+      archFlags = lib.optionalString (targetCpu != null) "-C target-cpu=${targetCpu}";
+
+      joinRustFlags = flags: lib.concatStringsSep " " (lib.filter (flag: flag != "") flags);
+
+      envWithRustFlags =
+        cfg.env
+        // lib.optionalAttrs (archFlags != "") {
+          RUSTFLAGS = joinRustFlags [
+            (cfg.env.RUSTFLAGS or "")
+            archFlags
+          ];
+        };
+
       pnameOf = manifest: (cfg.craneLib.crateNameFromCargoToml { cargoToml = manifest; }).pname;
 
       singleManifest = if cfg.cargoToml != null then cfg.cargoToml else (cfg.src + "/Cargo.toml");
@@ -322,7 +358,8 @@
         target:
         {
           inherit src;
-          inherit (cfg) env buildInputs nativeBuildInputs;
+          inherit (cfg) buildInputs nativeBuildInputs;
+          env = envWithRustFlags;
           cargoToml = target.manifest;
           cargoExtraArgs = lib.concatStringsSep " " (
             [ "--locked" ]
@@ -360,7 +397,7 @@
         cargoExtraArgs = workspaceCargoExtraArgs;
         pname = "workspace";
         version = rootVersion;
-        env = cfg.env // devEnv;
+        env = envWithRustFlags // devEnv;
       }
       // vendorCargoArgs;
 
@@ -594,19 +631,16 @@
         inherit (cfg) buildInputs;
         # Inside `env`, because mkShell rejects an `env` attribute that is also a
         # derivation argument. `RUSTFLAGS` is joined, not replaced: a table merge
-        # would drop the rpath beside a consumer's own flag.
+        # would drop the rpath or architecture flag beside a consumer's own flag.
         env = {
           LD_LIBRARY_PATH = lib.makeLibraryPath cfg.buildInputs;
-          RUSTFLAGS = rpathFlags;
         }
-        // cfg.env
-        // lib.optionalAttrs (cfg.env ? RUSTFLAGS) {
-          RUSTFLAGS = lib.concatStringsSep " " (
-            lib.filter (flag: flag != "") [
-              rpathFlags
-              cfg.env.RUSTFLAGS
-            ]
-          );
+        // envWithRustFlags
+        // {
+          RUSTFLAGS = joinRustFlags [
+            rpathFlags
+            (envWithRustFlags.RUSTFLAGS or "")
+          ];
         };
       };
     in
