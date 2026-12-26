@@ -3,8 +3,8 @@
 //! A cache entry is a store path the cache names itself: the entry's key is the
 //! inner digest of an input-addressed store path, so a reader derives the path
 //! and asks the file system whether it exists. No index, no enumeration, no
-//! ref bookkeeping.
-//!
+//! ref bookkeeping. A plain file can instead be stored content-addressed, where
+//! Nix derives the path from the file's bytes and the entry name.
 //! Three properties come with the store:
 //!
 //! - **A path appears whole.** The daemon restores the NAR, checks its hash and
@@ -16,8 +16,9 @@
 //!   `nix store gc` reclaims them.
 //!
 //! Reading needs no daemon: [`Store::map`] and [`Store::read`] are plain file
-//! system calls. Writing does, because an input-addressed path is not something
-//! a client can hand the store by copying a file into it.
+//! system calls. Writing does, because neither an input-addressed nor a
+//! content-addressed path is something a client can hand the store by copying a
+//! file into it.
 
 use std::{
     fs::{File, OpenOptions},
@@ -27,8 +28,12 @@ use std::{
 };
 
 use derive_more::{AsRef, Display, Error};
-use hallmark::store_path::{StoreDir, StorePath as HallmarkStorePath};
+use hallmark::{
+    hash::Hash,
+    store_path::{ContentAddress, StoreDir, StorePath as HallmarkStorePath},
+};
 use memmap2::Mmap;
+use sha2::{Digest as _, Sha256};
 
 use crate::digest::Digest;
 
@@ -273,6 +278,20 @@ impl Store {
         StorePath(path)
     }
 
+    /// The content-addressed store path for a file holding `bytes` under
+    /// `name`.
+    ///
+    /// The content address hashes the file bytes directly (Nix's flat method),
+    /// so the same bytes under the same name always name one path.
+    ///
+    /// # Panics
+    ///
+    /// Never: [`EntryName`] and [`StoreDir`] validate every input Nix checks.
+    #[must_use]
+    pub fn content_addressed_path(&self, name: &EntryName, bytes: &[u8]) -> StorePath {
+        content_addressed_path_in(&self.root, &content_address(bytes), name)
+    }
+
     /// Whether `path` exists as a regular file in this store.
     #[must_use]
     pub fn exists(&self, path: &StorePath) -> bool {
@@ -338,6 +357,39 @@ impl Store {
         Ok(Some(Mapping(mapping)))
     }
 
+    /// Store `bytes` as a flat content-addressed file named `name`, answering
+    /// the store path it landed on.
+    ///
+    /// The path comes from the bytes and the name, so a repeated write of the
+    /// same bytes is a no-op at the same path. Writing different bytes at the
+    /// same path can only be a hash collision or a damaged entry and is a
+    /// [`WriteError::Conflict`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError`] when the entry cannot be written or conflicts
+    /// with an existing entry.
+    pub fn write_content_addressed(
+        &self,
+        name: &EntryName,
+        bytes: &[u8],
+    ) -> Result<StorePath, WriteError> {
+        let content_address = content_address(bytes);
+        let path = content_addressed_path_in(&self.root, &content_address, name);
+        if path.as_path().is_file() {
+            verify_existing(path.as_path(), bytes)?;
+            return Ok(path);
+        }
+        match self.mode {
+            WriteMode::Direct => write_atomically(path.as_path(), bytes)?,
+            WriteMode::Daemon => {
+                let content_address = content_address.to_string();
+                daemon::add_file(&path, bytes, Some(&content_address))?;
+            }
+        }
+        Ok(path)
+    }
+
     /// Put `bytes` at `path` in the store.
     ///
     /// A path that already exists with the same bytes is not an error: two
@@ -354,7 +406,7 @@ impl Store {
         }
         match self.mode {
             WriteMode::Direct => write_atomically(path.as_path(), bytes),
-            WriteMode::Daemon => daemon::add_file(path, bytes),
+            WriteMode::Daemon => daemon::add_file(path, bytes, None),
         }
     }
 
@@ -368,6 +420,24 @@ impl Store {
             let _ = std::fs::remove_file(path.as_path());
         }
     }
+}
+
+/// The flat content address of `bytes` under SHA-256.
+fn content_address(bytes: &[u8]) -> ContentAddress {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    ContentAddress::Flat(Hash::Sha256(digest))
+}
+
+/// The store path for `content_address` in `root` under `name`.
+fn content_addressed_path_in(
+    root: &StoreDir,
+    content_address: &ContentAddress,
+    name: &EntryName,
+) -> StorePath {
+    let Ok(path) = content_address.store_path_in(root, name.as_str()) else {
+        unreachable!("validated store inputs cannot fail path construction");
+    };
+    StorePath(path)
 }
 
 /// A cache entry mapped read-only.
@@ -650,6 +720,52 @@ mod tests {
             store.path(&digest, &name).as_str(),
             "/nix/store/6jbqvv4rlskxvwkayvw84b0d6pg2w46i-test-entry"
         );
+    }
+
+    #[test]
+    fn a_content_addressed_path_matches_nix() {
+        // Contract value: `nix store add --mode flat --name chart.png` on a
+        // file holding "hello nix-cache" (Nix 2.34.9) prints this path.
+        let store = Store::at("/nix/store").unwrap();
+        let name = EntryName::new("chart.png").unwrap();
+        assert_eq!(
+            store
+                .content_addressed_path(&name, b"hello nix-cache")
+                .as_str(),
+            "/nix/store/mci6lsphdh65frxmh5cqicb93lkbpx7b-chart.png"
+        );
+    }
+
+    #[test]
+    fn a_content_addressed_entry_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "common-store-content-addressed-test-{}",
+            std::process::id()
+        ));
+        let store = Store::at(&dir).unwrap();
+        let name = EntryName::new("chart.png").unwrap();
+        let a = store.write_content_addressed(&name, b"one").unwrap();
+        let b = store.write_content_addressed(&name, b"one").unwrap();
+        assert_eq!(a, b, "identical bytes name one path");
+        assert_eq!(store.read(&a).unwrap().as_deref(), Some(&b"one"[..]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(a.as_path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o444, "read-only store entry");
+        }
+        let other = store.write_content_addressed(&name, b"two").unwrap();
+        assert_ne!(a, other, "different bytes name a different path");
+        assert_eq!(store.read(&other).unwrap().as_deref(), Some(&b"two"[..]));
+
+        // The content-addressed path cannot hold different bytes.
+        std::fs::remove_file(a.as_path()).unwrap();
+        std::fs::write(a.as_path(), b"corrupt").unwrap();
+        assert!(matches!(
+            store.write_content_addressed(&name, b"one"),
+            Err(WriteError::Conflict { .. })
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

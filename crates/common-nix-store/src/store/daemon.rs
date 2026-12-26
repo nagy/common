@@ -3,9 +3,10 @@
 //! A cache entry is an *input-addressed* store path — its name is the cache's
 //! key, not a hash of its contents — and no CLI command can create one:
 //! `nix store add` and `nix-store --import` only compute content addresses, and
-//! neither takes a path the caller names. The daemon's worker protocol is the
-//! only interface that takes a path and its contents separately, so this module
-//! speaks that protocol and nothing else.
+//! neither takes a path the caller names. A content-addressed file names its
+//! path from the bytes, so the request carries that content address instead.
+//! The daemon's worker protocol is the only interface that takes a path and its
+//! contents separately, so this module speaks that protocol and nothing else.
 //!
 //! Exactly one operation is implemented: `AddToStoreNar`. A hit reads the store
 //! file directly (see [`super::Store::map`](super::Store::map)), so a reader
@@ -71,23 +72,34 @@ const MAX_FIELD_LEN: u64 = 64 * 1024 * 1024;
 #[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Add `contents` as one regular file at `store_path` in the daemon's store.
+/// Add `contents` as one regular file at `store_path` in the daemon's store,
+/// with `content_address` present for a content-addressed path and `None` for
+/// an input-addressed one.
 ///
 /// A path that already exists is not an error: two processes may miss on the
-/// same key, and the second write has nothing to do.
+/// same key or bytes, and the second write has nothing to do.
 ///
 /// # Errors
 ///
 /// Returns [`WriteError`] when the daemon cannot be reached, speaks another
 /// protocol, or rejects the write.
 #[cfg(unix)]
-pub(super) fn add_file(store_path: &StorePath, contents: &[u8]) -> Result<(), WriteError> {
-    add_file_at(&socket_path(), store_path, contents)
+pub(super) fn add_file(
+    store_path: &StorePath,
+    contents: &[u8],
+    content_address: Option<&str>,
+) -> Result<(), WriteError> {
+    add_file_at(&socket_path(), store_path, contents, content_address)
 }
 
 /// [`add_file`] against one socket, so a test can answer it without a daemon.
 #[cfg(unix)]
-fn add_file_at(socket: &Path, store_path: &StorePath, contents: &[u8]) -> Result<(), WriteError> {
+fn add_file_at(
+    socket: &Path,
+    store_path: &StorePath,
+    contents: &[u8],
+    content_address: Option<&str>,
+) -> Result<(), WriteError> {
     if store_path.as_path().is_file() {
         return verify_existing(store_path.as_path(), contents);
     }
@@ -96,7 +108,7 @@ fn add_file_at(socket: &Path, store_path: &StorePath, contents: &[u8]) -> Result
 
     let mut stream = connect(socket, path)?;
     let mut request = Vec::with_capacity(path.len() + 192);
-    archive.write_request(&mut request, path, registration_time());
+    archive.write_request(&mut request, path, registration_time(), content_address);
     stream
         .write_all(&request)
         .map_err(|source| WriteError::Daemon { source })?;
@@ -155,7 +167,13 @@ impl<'a> Archive<'a> {
 
     /// Append the `AddToStoreNar` request — its fields, then the archive — to
     /// `out`.
-    fn write_request(&self, out: &mut Vec<u8>, path: &str, registered: u64) {
+    fn write_request(
+        &self,
+        out: &mut Vec<u8>,
+        path: &str,
+        registered: u64,
+        content_address: Option<&str>,
+    ) {
         let hash = self.hash();
         push_u64(out, OP_ADD_TO_STORE_NAR);
         push_string(out, path.as_bytes());
@@ -170,12 +188,13 @@ impl<'a> Archive<'a> {
         push_u64(out, 0);
         // No signatures: a trusted client may skip the signature check.
         push_u64(out, 0);
-        // No content address: the path is input-addressed.
-        push_string(out, b"");
+        push_string(out, content_address.unwrap_or("").as_bytes());
         // No repair: repairing is for a path that exists and is wrong.
         push_u64(out, 0);
         // `dontCheckSigs`. An untrusted client has the daemon clear this flag
-        // and then fail the add, which `add_file` reports.
+        // and then check the entry's signatures; an input-addressed write
+        // then fails, while a content-addressed path verifies by its content
+        // address.
         push_u64(out, 1);
         out.extend_from_slice(&self.head);
         out.extend_from_slice(self.contents);
@@ -345,7 +364,11 @@ fn read_string(stream: &mut UnixStream) -> Result<Vec<u8>, Failure> {
 
 /// Non-Unix platforms cannot publish a store entry with `rename` and bits.
 #[cfg(not(unix))]
-pub(super) fn add_file(store_path: &StorePath, _contents: &[u8]) -> Result<(), WriteError> {
+pub(super) fn add_file(
+    store_path: &StorePath,
+    _contents: &[u8],
+    _content_address: Option<&str>,
+) -> Result<(), WriteError> {
     Err(WriteError::Unsupported {
         path: store_path.to_string(),
     })
@@ -422,10 +445,17 @@ mod tests {
         stream.write_all(&reply).unwrap();
     }
 
-    /// Read one `AddToStoreNar` request, and return the archive it carried.
-    fn read_request(stream: &mut UnixStream) -> Vec<u8> {
+    struct Request {
+        path: String,
+        content_address: String,
+        nar: Vec<u8>,
+    }
+
+    /// Read one `AddToStoreNar` request and return its path, content address,
+    /// and archive.
+    fn read_request(stream: &mut UnixStream) -> Request {
         assert_eq!(read_u64(stream).unwrap(), OP_ADD_TO_STORE_NAR);
-        let _path = read_string(stream).unwrap();
+        let path = String::from_utf8(read_string(stream).unwrap()).unwrap();
         assert!(read_string(stream).unwrap().is_empty(), "no deriver");
         let hash = read_string(stream).unwrap();
         assert_eq!(read_u64(stream).unwrap(), 0, "no references");
@@ -433,10 +463,7 @@ mod tests {
         let size = read_u64(stream).unwrap();
         assert_eq!(read_u64(stream).unwrap(), 0, "not ultimate");
         assert_eq!(read_u64(stream).unwrap(), 0, "no signatures");
-        assert!(
-            read_string(stream).unwrap().is_empty(),
-            "not content-addressed"
-        );
+        let content_address = String::from_utf8(read_string(stream).unwrap()).unwrap();
         assert_eq!(read_u64(stream).unwrap(), 0, "no repair");
         assert_eq!(read_u64(stream).unwrap(), 1, "skip the signature check");
 
@@ -444,7 +471,11 @@ mod tests {
         stream.read_exact(&mut nar).unwrap();
         let digest: [u8; 32] = sha2::Sha256::digest(&nar).into();
         assert_eq!(hash, hex_digest(&digest).into_bytes());
-        nar
+        Request {
+            path,
+            content_address,
+            nar,
+        }
     }
 
     #[test]
@@ -453,12 +484,13 @@ mod tests {
         let expected = contents.clone();
         let (socket, daemon) = fake_daemon(move |stream| {
             greet(stream);
-            let nar = read_request(stream);
+            let request = read_request(stream);
+            assert!(request.content_address.is_empty(), "input-addressed");
             let archive = Archive::of(&expected);
             let mut assembled = archive.head.clone();
             assembled.extend_from_slice(archive.contents);
             assembled.extend_from_slice(&archive.tail);
-            assert_eq!(nar, assembled, "the archive of one file");
+            assert_eq!(request.nar, assembled, "the archive of one file");
 
             let mut reply = Vec::new();
             push_u64(&mut reply, STDERR_NEXT);
@@ -467,7 +499,40 @@ mod tests {
             stream.write_all(&reply).unwrap();
         });
         let path = entry_path(&socket, "probe-entry");
-        add_file_at(&socket, &path, &contents).expect("the daemon acknowledged the write");
+        add_file_at(&socket, &path, &contents, None).expect("the daemon acknowledged the write");
+        daemon.join().expect("the stand-in daemon answered");
+    }
+
+    #[test]
+    fn a_content_addressed_write_reaches_the_daemon() {
+        // Contract value: Nix's content-address rendering over the flat hash of
+        // "hello nix-cache" is this string (Nix 2.34.9). The daemon checks that
+        // the path is the content address.
+        let contents = b"hello nix-cache".to_vec();
+        let expected = contents.clone();
+        let expected_ca = "fixed:sha256:0s5dhskjzl2wc2q1cdr8k1nhs45ifnnjzdkxnz0idmk9rnpxszq8";
+        let (socket, daemon) = fake_daemon(move |stream| {
+            greet(stream);
+            let request = read_request(stream);
+            assert!(request.path.ends_with("-chart.png"), "{}", request.path);
+            assert_eq!(request.content_address, expected_ca);
+            let archive = Archive::of(&expected);
+            let mut assembled = archive.head.clone();
+            assembled.extend_from_slice(archive.contents);
+            assembled.extend_from_slice(&archive.tail);
+            assert_eq!(request.nar, assembled, "the archive of one file");
+
+            let mut reply = Vec::new();
+            push_u64(&mut reply, STDERR_LAST);
+            stream.write_all(&reply).unwrap();
+        });
+        let store = Store::at(socket.parent().unwrap()).expect("a scratch store");
+        let name = EntryName::new("chart.png").unwrap();
+        let path = store.content_addressed_path(&name, &contents);
+        let ca = super::super::content_address(&contents).to_string();
+        assert_eq!(ca, expected_ca, "the derived content address is Nix's");
+        add_file_at(&socket, &path, &contents, Some(&ca))
+            .expect("the daemon acknowledged the write");
         daemon.join().expect("the stand-in daemon answered");
     }
 
@@ -483,7 +548,7 @@ mod tests {
             stream.write_all(&reply).unwrap();
         });
         let path = entry_path(&socket, "rejected-entry");
-        let error = add_file_at(&socket, &path, b"entry").unwrap_err();
+        let error = add_file_at(&socket, &path, b"entry", None).unwrap_err();
         let WriteError::Rejected { message, .. } = error else {
             panic!("expected a rejection, got {error}");
         };
@@ -501,7 +566,7 @@ mod tests {
             stream.write_all(&reply).unwrap();
         });
         let path = entry_path(&socket, "old-daemon-entry");
-        let error = add_file_at(&socket, &path, b"entry").unwrap_err();
+        let error = add_file_at(&socket, &path, b"entry", None).unwrap_err();
         assert!(matches!(error, WriteError::Protocol), "{error}");
         daemon.join().unwrap();
     }
@@ -515,7 +580,7 @@ mod tests {
             stream.write_all(&reply).unwrap();
         });
         let path = entry_path(&socket, "stranger-entry");
-        let error = add_file_at(&socket, &path, b"entry").unwrap_err();
+        let error = add_file_at(&socket, &path, b"entry", None).unwrap_err();
         assert!(matches!(error, WriteError::Protocol), "{error}");
         daemon.join().unwrap();
     }
@@ -526,7 +591,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("socket");
         let path = entry_path(&socket, "missing-entry");
-        let error = add_file_at(&socket, &path, b"entry").unwrap_err();
+        let error = add_file_at(&socket, &path, b"entry", None).unwrap_err();
         assert!(matches!(error, WriteError::Connect { .. }), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -557,7 +622,7 @@ mod tests {
         let path = "/nix/store/abc-common-ohlcv-1m";
         let archive = Archive::of(b"nar");
         let mut request = Vec::new();
-        archive.write_request(&mut request, path, 7);
+        archive.write_request(&mut request, path, 7, None);
 
         let mut expected = Vec::new();
         expected.extend_from_slice(&OP_ADD_TO_STORE_NAR.to_le_bytes());
@@ -597,8 +662,27 @@ mod tests {
             &Digest::from(digest),
             &EntryName::new("common-write-probe").expect("a valid name"),
         );
-        add_file(&path, b"common probe").expect("the daemon accepts a trusted write");
+        add_file(&path, b"common probe", None).expect("the daemon accepts a trusted write");
         assert!(path.as_path().is_file(), "the entry is readable at {path}");
-        add_file(&path, b"common probe").expect("duplicate is fine");
+        add_file(&path, b"common probe", None).expect("duplicate is fine");
+
+        let name = EntryName::new("common-ca-probe").expect("a valid name");
+        let bytes = format!("common content-addressed probe {}", std::process::id());
+        let daemon_store = Store::nix().expect("the default Nix store");
+        let ca_path = daemon_store
+            .write_content_addressed(&name, bytes.as_bytes())
+            .expect("the daemon accepts a content-addressed write");
+        assert_eq!(
+            daemon_store.read(&ca_path).unwrap().as_deref(),
+            Some(bytes.as_bytes()),
+            "the entry is readable at {ca_path}"
+        );
+        assert_eq!(
+            daemon_store
+                .write_content_addressed(&name, bytes.as_bytes())
+                .expect("duplicate is fine"),
+            ca_path,
+            "duplicate is the same path"
+        );
     }
 }
